@@ -9,6 +9,7 @@ from fastapi import WebSocket
 from app.modules.chat.repository import ChatRepository
 from app.modules.chat.models import ChatRoom, ChatMessage
 from app.modules.chat.schemas import ChatRoomOut, ChatMessageOut
+from app.modules.project.repository import ProjectRepository
 from app.shared.enums import ChatRoomType
 from app.core.exceptions import AppError
 from app.core.redis import redis_client
@@ -177,15 +178,16 @@ class ChatService:
                 name="단체 채팅방"
             )
             room = await self.repository.save_room(room)
-            await self.session.commit()
-            # members가 포함된 상태로 다시 조회
-            room = await self.repository.get_room_by_id(room.id)
         return room
 
     async def get_or_create_direct_room(self, project_id: UUID, member_a: UUID, member_b: UUID) -> ChatRoom:
         """두 멤버 간의 1:1 채팅방을 조회하거나 없으면 생성합니다."""
         if member_a == member_b:
             raise AppError.bad_request("자기 자신과는 대화할 수 없습니다.")
+        await self.repository.lock_project(project_id)
+        participants = await ProjectRepository(self.session).get_member_ids(project_id, include_leader=True)
+        if member_b not in participants:
+            raise AppError.bad_request("프로젝트 참여자만 채팅에 초대할 수 있습니다.")
 
         room = await self.repository.get_direct_room(project_id, member_a, member_b)
         if not room:
@@ -197,11 +199,9 @@ class ChatService:
             # 멤버 추가
             await self.repository.add_member_to_room(room.id, member_a)
             await self.repository.add_member_to_room(room.id, member_b)
-
-            await self.session.commit()
-            # members가 포함된 상태로 다시 조회
-            room = await self.repository.get_room_by_id(room.id)
-        return room
+        room_id = room.id
+        await self.session.commit()
+        return await self.repository.get_room_by_id(room_id)
 
     async def send_message(self, room_id: UUID, sender_id: UUID, content: str) -> ChatMessage:
         """메시지를 DB에 저장하고 반환합니다."""
@@ -225,6 +225,7 @@ class ChatService:
         )
         saved = await self.repository.save_message(message)
         await self.session.commit()
+        await self.session.refresh(saved)
         await self.session.refresh(saved, ["sender"])
         return saved
 
@@ -237,11 +238,11 @@ class ChatService:
 
     async def list_rooms(self, project_id: UUID, member_id: UUID) -> list[ChatRoomOut]:
         """참여 중인 채팅방 목록을 조회합니다."""
+        await self.repository.lock_project(project_id)
         group_room = await self.get_or_create_group_room(project_id)
 
         if not await self.repository.is_room_member(group_room.id, member_id):
             await self.repository.add_member_to_room(group_room.id, member_id)
-            await self.session.commit()
 
         rooms = await self.repository.get_rooms_by_project(project_id, member_id)
         last_messages = await self.repository.get_last_messages([room.id for room in rooms])
@@ -254,6 +255,7 @@ class ChatService:
             last = last_messages.get(room.id)
             room_data.last_message = ChatMessageOut.model_validate(last) if last else None
             result.append(room_data)
+        await self.session.commit()
         return result
 
     async def delete_room(self, room_id: UUID, member_id: UUID):

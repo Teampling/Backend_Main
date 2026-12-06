@@ -4,11 +4,15 @@ from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select, func, update
 from app.modules.chat.models import ChatRoom, ChatRoomMember, ChatMessage
+from app.modules.project.models import Project
 from app.shared.enums import ChatRoomType
 
 class ChatRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
+
+    async def lock_project(self, project_id: UUID):
+        await self.session.execute(select(Project.id).where(Project.id == project_id).with_for_update())
 
     async def get_room_by_id(self, room_id: UUID) -> ChatRoom | None:
         stmt = (

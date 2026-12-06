@@ -8,12 +8,10 @@ from fastapi import APIRouter, Path, Query, WebSocket, WebSocketDisconnect
 from app.modules.chat.dependencies import ChatServiceDep
 from app.modules.chat.service import manager
 from app.modules.chat.schemas import ChatRoomOut, ChatMessageOut, DirectChatRoomCreateIn
-from app.modules.member.dependencies import CurrentMemberDep, MemberServiceDep
-from app.modules.member.models import Member
-from app.modules.project.dependencies import ProjectParticipantDep
-from app.core.exceptions import AppError
-from app.core.security import decode_token
+from app.modules.member.dependencies import CurrentMemberDep, MemberServiceDep, get_current_member
+from app.modules.project.dependencies import ProjectParticipantDep, ProjectServiceDep
 from app.shared.schemas import ApiResponse
+from app.shared.websocket_auth import accept_authenticated_protocol
 
 router = APIRouter(prefix="/chat", tags=["Chat"])
 
@@ -132,48 +130,36 @@ async def mark_as_read(
     )
 
 
-async def get_ws_current_member(
-        token: str,
-        member_service: MemberServiceDep,
-) -> Member:
-    """WebSocket용 토큰 인증 (쿼리 파라미터 기반)"""
-    try:
-        payload = decode_token(token)
-        member_id = payload.get("sub")
-        if not member_id:
-            raise Exception("Invalid token")
-        member = await member_service.get(UUID(member_id))
-        if not member:
-            raise Exception("Member not found")
-        return member
-    except Exception:
-        raise AppError.unauthorized("WebSocket 인증 실패")
-
-
 @router.websocket("/ws/projects/{project_id}")
 async def project_websocket(
         websocket: WebSocket,
         project_id: UUID,
-        token: Annotated[str, Query()],
         member_service: MemberServiceDep,
         chat_service: ChatServiceDep,
+        project_service: ProjectServiceDep,
+        token: Annotated[str | None, Query()] = None,
 ):
-    await websocket.accept()
+    access_token = await accept_authenticated_protocol(websocket, token)
 
     try:
-        current_member = await get_ws_current_member(token, member_service)
+        current_member = await get_current_member(member_service, access_token)
+        await project_service.get(project_id, include_deleted=False)
+        if not await project_service.is_member(project_id, current_member.id):
+            await websocket.close(code=1008)
+            return
     except Exception:
         await websocket.close(code=1008)
         return
 
-    rooms = await chat_service.list_rooms(project_id, current_member.id)
+    member_id, username = current_member.id, current_member.username
+    rooms = await chat_service.list_rooms(project_id, member_id)
     room_ids = {room.id for room in rooms}
     for rid in room_ids:
         await manager.connect(rid, websocket)
 
     # 제어 채널 구독 태스크 시작 (접속 후 생긴 방을 실시간으로 구독)
     project_task = asyncio.create_task(
-        manager.subscribe_project_events(project_id, current_member.id, websocket, room_ids)
+        manager.subscribe_project_events(project_id, member_id, websocket, room_ids)
     )
 
     focused_room: UUID | None = None
@@ -194,7 +180,7 @@ async def project_websocket(
                 if not content:
                     continue
 
-                message = await chat_service.send_message(rid, current_member.id, content)
+                message = await chat_service.send_message(rid, member_id, content)
                 msg_data = ChatMessageOut.model_validate(message).model_dump(mode="json")
                 await manager.publish(
                     rid,
@@ -215,8 +201,8 @@ async def project_websocket(
                         "type": "typing",
                         "data": {
                             "room_id": str(rid),
-                            "member_id": str(current_member.id),
-                            "username": current_member.username,
+                            "member_id": str(member_id),
+                            "username": username,
                             "is_typing": event_type == "typing_start"
                         }
                     }
@@ -227,11 +213,11 @@ async def project_websocket(
                 if rid not in room_ids:
                     continue
 
-                await manager.switch_focus(current_member.id, current_member.username, focused_room, rid)
+                await manager.switch_focus(member_id, username, focused_room, rid)
                 focused_room = rid
 
             elif event_type == "blur":
-                await manager.switch_focus(current_member.id, current_member.username, focused_room, None)
+                await manager.switch_focus(member_id, username, focused_room, None)
                 focused_room = None
 
     except WebSocketDisconnect:
@@ -244,7 +230,7 @@ async def project_websocket(
             manager.disconnect(rid, websocket)
 
         if focused_room is not None:
-            await manager.leave_presence(focused_room, current_member.id, current_member.username)
+            await manager.leave_presence(focused_room, member_id, username)
 
 # @router.websocket("/ws/{room_id}")
 # async def chat_websocket(

@@ -4,12 +4,12 @@ from uuid import UUID
 from fastapi import APIRouter, Path, Query
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
-from app.core.security import decode_token
-from app.modules.member.dependencies import CurrentMemberDep
+from app.modules.member.dependencies import CurrentMemberDep, MemberServiceDep, get_current_member
 from app.modules.notification.dependencies import NotificationServiceDep
 from app.modules.notification.realtime import notification_manager
 from app.modules.notification.schemas import NotificationOut, UnreadCountOut
 from app.shared.schemas import ApiResponse, PageOut
+from app.shared.websocket_auth import accept_authenticated_protocol
 
 
 router = APIRouter(prefix="/notifications", tags=["Notification"])
@@ -99,13 +99,13 @@ async def mark_notification_read(
 @router.websocket("/ws")
 async def notification_websocket(
         websocket: WebSocket,
-        token: Annotated[str, Query(description="WebSocket 인증 토큰")],
+        member_service: MemberServiceDep,
+        token: Annotated[str | None, Query(description="레거시 WebSocket 인증 토큰")] = None,
 ):
-    await websocket.accept()
+    access_token = await accept_authenticated_protocol(websocket, token)
 
     try:
-        payload = decode_token(token)
-        member_id = UUID(payload["sub"])
+        member_id = (await get_current_member(member_service, access_token)).id
     except Exception:
         await websocket.close(code=1008)  # Policy Violation (인증 실패)
         return
