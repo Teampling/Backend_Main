@@ -4,6 +4,7 @@ from uuid import UUID
 from fastapi import APIRouter, Query, Path
 from starlette import status
 
+from app.core.exceptions import AppError
 from app.modules.member.dependencies import CurrentMemberDep
 from app.modules.project.dependencies import ProjectParticipantDep
 from app.modules.work.dependencies import WorkServiceDep
@@ -16,6 +17,13 @@ work_router = APIRouter(prefix="/work", tags=["Work"])
 
 # 프로젝트 하위 워크 라우터 (예: /project/{project_id}/work)
 project_work_router = APIRouter(prefix="/project/{project_id}/work", tags=["Project Work"])
+
+
+async def work_in_project(service: WorkServiceDep, work_id: UUID, project_id: UUID, *, include_deleted: bool = False):
+    work = await service.get(work_id, include_deleted=include_deleted)
+    if work.project_id != project_id:
+        raise AppError.not_found("해당 프로젝트에서 해당 작업")
+    return work
 
 # --- 전역 기능 ---
 
@@ -125,7 +133,6 @@ async def create_work(
 ):
     # 입력된 project_id가 경로의 project_id와 일치하는지 확인 (보안 강화)
     if data.project_id != project.id:
-        from app.core.exceptions import AppError
         raise AppError.bad_request("경로의 프로젝트 ID와 요청 바디의 프로젝트 ID가 일치하지 않습니다.")
 
     created = await service.create(
@@ -150,12 +157,7 @@ async def get_project_work(
         work_id: Annotated[UUID, Path(..., description="조회할 work의 id")],
         include_deleted: Annotated[bool, Query(description="soft delete된 데이터 포함 여부")] = False,
 ):
-    work = await service.get(work_id, include_deleted=include_deleted)
-    
-    # 해당 작업이 해당 프로젝트의 것인지 확인
-    if work.project_id != project.id:
-        from app.core.exceptions import AppError
-        raise AppError.not_found("해당 프로젝트에서 해당 작업")
+    work = await work_in_project(service, work_id, project.id, include_deleted=include_deleted)
         
     return ApiResponse.success(
         code="WORK_FETCHED",
@@ -176,7 +178,7 @@ async def update_project_work(
         work_id: Annotated[UUID, Path(description="수정할 work의 ID")],
         data: WorkUpdateIn,
 ):
-    # 서비스 레이어에서 본인 확인 로직이 이미 포함되어 있음
+    await work_in_project(service, work_id, project.id)
     updated = await service.update(
         target_work_id=work_id,
         actor_member_id=current_member.id,
@@ -201,6 +203,7 @@ async def delete_project_work(
         work_id: Annotated[UUID, Path(description="삭제할 작업의 ID")],
         hard: Annotated[bool, Query(description="true면 hard delete, false면 soft delete")] = False,
 ):
+    await work_in_project(service, work_id, project.id, include_deleted=hard)
     await service.delete(
         target_work_id=work_id,
         actor_member_id=current_member.id,
@@ -224,6 +227,7 @@ async def restore_project_work(
         current_member: CurrentMemberDep,
         work_id: Annotated[UUID, Path(description="복구할 work의 ID")],
 ):
+    await work_in_project(service, work_id, project.id, include_deleted=True)
     restored = await service.restore(work_id, actor_member_id=current_member.id)
     return ApiResponse.success(
         code="WORK_RESTORED",

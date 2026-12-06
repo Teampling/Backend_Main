@@ -47,8 +47,13 @@ class WorkUpdateIn(SQLModel):
 
     @model_validator(mode="after")
     def validate_dates(self) -> "WorkUpdateIn":
-        self.start_date = to_utc(self.start_date)
-        self.end_date = to_utc(self.end_date)
+        for field in ("start_date", "end_date"):
+            if field not in self.model_fields_set:
+                continue
+            value = getattr(self, field)
+            if value is None:
+                raise ValueError("작업 날짜를 비울 수 없습니다.")
+            setattr(self, field, to_utc(value))
         if self.start_date and self.end_date:
             if self.start_date > self.end_date:
                 raise ValueError("시작일은 종료일보다 빨라야 합니다.")

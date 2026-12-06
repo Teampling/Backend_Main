@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from typing import Any
 from uuid import UUID
 
@@ -5,6 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
+from app.modules.project.repository import ProjectRepository
 from app.modules.work.models import Work
 from app.modules.work.repository import WorkRepository
 from app.modules.work.schemas import WorkCreateIn, WorkUpdateIn
@@ -62,9 +65,17 @@ class WorkService:
     async def get_stats(self, project_id: UUID) -> dict[str, int]:
         return await self.repository.get_stats_by_project(project_id)
 
+    async def validate_assignees(self, project_id: UUID, assignee_ids: list[UUID]) -> None:
+        if not assignee_ids:
+            return
+        participants = set(await ProjectRepository(self.session).get_member_ids(project_id, include_leader=True))
+        if not set(assignee_ids).issubset(participants):
+            raise AppError.bad_request("프로젝트 참여자만 작업 담당자로 지정할 수 있습니다.")
+
     async def create(self, actor_member_id: UUID, data: WorkCreateIn) -> Work:
         dump = data.model_dump()
         assignee_ids = dump.pop("assignee_ids", [])
+        await self.validate_assignees(data.project_id, assignee_ids)
         work = Work(**dump, author_id=actor_member_id)
 
         try:
@@ -95,6 +106,10 @@ class WorkService:
 
         patch = data.model_dump(exclude_unset=True)
         new_assignee_ids = patch.pop("assignee_ids", None)
+        if new_assignee_ids is not None:
+            await self.validate_assignees(work.project_id, new_assignee_ids)
+        if patch.get("start_date", work.start_date) > patch.get("end_date", work.end_date):
+            raise AppError.bad_request("시작일은 종료일보다 빨라야 합니다.")
         state_provided = "state" in patch
         prev_state = work.state
 
