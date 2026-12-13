@@ -42,7 +42,8 @@ async def get_project_leader(
     현재 사용자가 프로젝트의 리더인지 확인합니다.
     (삭제된 프로젝트도 권한 확인이 가능하도록 include_deleted=True 설정)
     """
-    project = await service.get(project_id, include_deleted=True)
+    # Check the current leader under the same lock used by invitation responses.
+    project = await service.locked_project(project_id, include_deleted=True)
     if project.leader_id != current_member.id:
         raise AppError.forbidden("해당 프로젝트의 리더 권한이 필요합니다.")
     return project

@@ -7,7 +7,8 @@ from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from app.modules.notification.models import OutboxEvent, Notification, NotificationRecipient
-from app.shared.enums import NotificationEventType, NotificationTargetType
+from app.modules.project.models import Project, ProjectInvitation, ProjectMember
+from app.shared.enums import InvitationStatus, NotificationEventType, NotificationTargetType
 
 
 class NotificationRepository:
@@ -57,7 +58,7 @@ class NotificationRepository:
                 NotificationRecipient.is_deleted == False,
             )
             .options(selectinload(NotificationRecipient.notification))
-            .order_by(NotificationRecipient.created_at.desc())
+            .order_by(NotificationRecipient.created_at.desc(), NotificationRecipient.notification_id.desc())
             .offset(offset)
             .limit(limit)
         )
@@ -67,6 +68,23 @@ class NotificationRepository:
 
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
+
+    async def active_invites(self, member_id: UUID, items: list[NotificationRecipient]) -> dict[UUID, str]:
+        # Only resolve a token at read time, never in the shared outbox or socket event.
+        ids = [r.notification_id for r in items if r.notification.event_type == NotificationEventType.PROJECT_INVITED]
+        if not ids:
+            return {}
+        joined = select(ProjectMember.project_id).where(ProjectMember.member_id == member_id)
+        stmt = (select(Notification.id, ProjectInvitation.token)
+                .join(ProjectInvitation, ProjectInvitation.project_id == Notification.project_id)
+                .join(Project, Project.id == ProjectInvitation.project_id)
+                .where(Notification.id.in_(ids), ProjectInvitation.member_id == member_id,
+                       ProjectInvitation.is_deleted.is_(False), Project.is_deleted.is_(False),
+                       Project.leader_id != member_id, Project.id.not_in(joined),
+                       ProjectInvitation.status == InvitationStatus.PENDING,
+                       ProjectInvitation.expires_at > datetime.now(timezone.utc),
+                       func.coalesce(ProjectInvitation.sent_at, ProjectInvitation.created_at) <= Notification.created_at))
+        return {key: token for key, token in await self.session.execute(stmt)}
 
     async def count_by_member(
             self,

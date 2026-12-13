@@ -15,3 +15,7 @@ class FavoriteOut(SQLModel):
             }
         }
     }
+
+
+class FavoriteIn(SQLModel):
+    favorite: bool

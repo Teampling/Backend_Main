@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from sqlmodel import SQLModel, Field
@@ -6,10 +7,14 @@ from sqlmodel import SQLModel, Field
 from app.modules.member.schemas import MemberOut
 
 
+Banner = Literal["loop", "wave", "bloom", "orbit", "fold", "grid"]
+
+
 class ProjectCreateIn(SQLModel):
     name: str = Field(description="프로젝트 이름")
     start_date: datetime = Field(description="프로젝트 시작 일자")
     end_date: datetime = Field(description="프로젝트 종료 일자")
+    banner: Banner | None = None
     detail: str | None = Field(default=None, description="프로젝트 상세설명")
 
     model_config = {
@@ -27,6 +32,7 @@ class ProjectUpdateIn(SQLModel):
     name: str = Field(description="프로젝트 이름")
     start_date: datetime | None = Field(default=None, description="프로젝트 시작 일자")
     end_date: datetime | None = Field(default=None, description="프로젝트 종료 일자")
+    banner: Banner | None = None
     detail: str | None = Field(default=None, description="프로젝트 상세설명")
 
     model_config = {
@@ -41,11 +47,14 @@ class ProjectUpdateIn(SQLModel):
     }
 
 class ProjectOut(SQLModel):
+    favorite: bool = False
+    next_due: datetime | None = None
     id: UUID = Field(description="프로젝트 ID")
     leader_id: UUID = Field(description="팀장 ID")
     name: str = Field(description="프로젝트 이름")
     start_date: datetime = Field(description="프로젝트 시작 일자")
     end_date: datetime = Field(description="프로젝트 종료 일자")
+    banner: Banner | None = None
     detail: str | None = Field(default=None, description="프로젝트 상세설명")
     is_leader: bool = Field(default=False, description="본인이 팀장인지 여부")
     is_member: bool = Field(default=False, description="본인이 프로젝트 멤버(참여자)인지 여부")
@@ -90,3 +99,22 @@ class ProjectInvitationOut(SQLModel):
 
 class ProjectTransferLeaderIn(SQLModel):
     member_id: UUID = Field(description="새로운 리더가 될 멤버 ID")
+
+
+class InvitationPreviewIn(SQLModel):
+    token: str
+
+
+class InvitationPreview(SQLModel):
+    project_id: UUID
+    project_name: str
+    inviter_name: str | None
+    is_member: bool
+    expires_at: datetime
+
+
+class InvitationRecord(ProjectInvitationOut):
+    email: str
+    username: str | None
+    sent_at: datetime
+    resend_at: datetime

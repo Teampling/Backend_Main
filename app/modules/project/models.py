@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import Enum, Column, DateTime
+from sqlalchemy import Enum, Column, DateTime, Index
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.shared.models.base import BaseModel
@@ -28,10 +28,13 @@ class ProjectMember(SQLModel, table=True):
 
 class ProjectInvitation(BaseModel, table=True):
     __tablename__ = "project_invitations"
+    __table_args__ = (Index("ix_invite_project_member", "project_id", "member_id"),)
 
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     project_id: UUID = Field(foreign_key="projects.id")
     member_id: UUID = Field(foreign_key="members.id")
+    inviter_id: UUID | None = Field(default=None, foreign_key="members.id")
+    sent_at: datetime | None = Field(default=None, sa_column=Column(DateTime(timezone=True)))
     token: str = Field(unique=True, index=True)
     expires_at: datetime = Field(
         sa_column=Column(DateTime(timezone=True), nullable=False)
@@ -101,6 +104,8 @@ class Project(BaseModel, table=True):
         sa_column=Column(DateTime(timezone=True), nullable=False),
         description="프로젝트 종료 일자"
     )
+
+    banner: str | None = Field(default=None, max_length=12)
 
     detail: str | None = Field(
         default=None,

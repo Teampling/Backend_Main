@@ -1,10 +1,11 @@
+from sqlalchemy import or_, tuple_
 from sqlalchemy.orm import selectinload
 from uuid import UUID
 from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select, func, update
 from app.modules.chat.models import ChatRoom, ChatRoomMember, ChatMessage
-from app.modules.project.models import Project
+from app.modules.project.models import Project, ProjectMember
 from app.shared.enums import ChatRoomType
 
 class ChatRepository:
@@ -36,6 +37,7 @@ class ChatRepository:
                 ChatRoom.is_deleted == False
             )
             .options(selectinload(ChatRoom.members))
+            .execution_options(populate_existing=True)
             .order_by(ChatRoom.created_at.desc())
         )
         result = await self.session.execute(stmt)
@@ -94,20 +96,79 @@ class ChatRepository:
         await self.session.refresh(message, ["sender"])
         return message
 
-    async def get_messages(self, room_id: UUID, limit: int = 50, offset: int = 0) -> list[ChatMessage]:
+    def _project_membership(self, member_id: UUID):
+        return select(ProjectMember.project_id).where(ProjectMember.member_id == member_id)
+
+    async def is_project_participant(self, project_id: UUID, member_id: UUID, *, lock: bool = False) -> bool:
+        project = select(Project.leader_id).where(Project.id == project_id, Project.is_deleted.is_(False))
+        if lock:
+            project = project.with_for_update(read=True)
+        leader_id = await self.session.scalar(project)
+        if leader_id is None:
+            return False
+        if leader_id == member_id:
+            return True
+        membership = self._project_membership(member_id).where(ProjectMember.project_id == project_id)
+        if lock:
+            membership = membership.with_for_update(read=True)
+        return await self.session.scalar(membership) is not None
+
+    async def can_access_room(
+            self, room_id: UUID, member_id: UUID, *,
+            project_id: UUID | None = None, deleted: bool = False,
+    ) -> bool:
+        # Room memberships survive project removal and soft deletion.
+        stmt = (select(ChatRoom.id).join(ChatRoomMember).join(Project, Project.id == ChatRoom.project_id)
+                .where(ChatRoom.id == room_id, ChatRoomMember.member_id == member_id,
+                       ChatRoom.is_deleted.is_(deleted), Project.is_deleted.is_(False),
+                       or_(Project.leader_id == member_id, Project.id.in_(self._project_membership(member_id)))))
+        if project_id is not None:
+            stmt = stmt.where(ChatRoom.project_id == project_id)
+        return await self.session.scalar(stmt) is not None
+
+    async def lock_room_for_member(self, room_id: UUID, member_id: UUID) -> ChatRoom | None:
+        project_id = await self.session.scalar(select(ChatRoom.project_id).where(ChatRoom.id == room_id))
+        if project_id is None or not await self.is_project_participant(project_id, member_id, lock=True):
+            return None
+        # Hold the authorization rows until the mutation commits.
+        stmt = (select(ChatRoom).join(ChatRoomMember)
+                .where(ChatRoom.id == room_id, ChatRoom.is_deleted.is_(False),
+                       ChatRoomMember.member_id == member_id)
+                .with_for_update(of=(ChatRoom, ChatRoomMember))
+                .execution_options(populate_existing=True))
+        return await self.session.scalar(stmt)
+
+    async def message_context(self, room_id: UUID, message_id: UUID, limit: int) -> list[ChatMessage]:
+        stmt = (select(ChatMessage).where(ChatMessage.chat_room_id == room_id, ChatMessage.is_deleted.is_(False))
+                .options(selectinload(ChatMessage.sender)))
+        anchor = await self.session.scalar(stmt.where(ChatMessage.id == message_id))
+        if not anchor:
+            return []
+        position = tuple_(ChatMessage.created_at, ChatMessage.id)
+        key = (anchor.created_at, anchor.id)
+        after = stmt.where(position > key).order_by(ChatMessage.created_at, ChatMessage.id).limit(limit // 2)
+        newer = list(await self.session.scalars(after))
+        before = stmt.where(position < key).order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
+        older = await self.session.scalars(before.limit(limit - len(newer) - 1))
+        return [*reversed(newer), anchor, *older]
+
+    async def get_messages(self, room_id: UUID, limit: int = 50, offset: int = 0,
+                           *, q: str | None = None) -> list[ChatMessage]:
         stmt = (
             select(ChatMessage)
             .where(ChatMessage.chat_room_id == room_id, ChatMessage.is_deleted == False)
             .options(selectinload(ChatMessage.sender))
-            .order_by(ChatMessage.created_at.desc())
+            .order_by(ChatMessage.created_at.desc(), ChatMessage.id.desc())
             .offset(offset)
             .limit(limit)
         )
+        if q:
+            stmt = stmt.where(ChatMessage.content.icontains(q.strip(), autoescape=True))
         result = await self.session.execute(stmt)
         return result.scalars().all()
 
     async def get_message_by_id(self, message_id: UUID) -> ChatMessage | None:
-        stmt = select(ChatMessage).where(ChatMessage.id == message_id)
+        stmt = select(ChatMessage).where(ChatMessage.id == message_id, ChatMessage.is_deleted.is_(False))
         result = await self.session.execute(stmt)
         return result.scalar()
 

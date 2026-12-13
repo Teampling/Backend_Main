@@ -1,5 +1,6 @@
 from uuid import UUID
 
+from sqlalchemy import delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -14,6 +15,7 @@ class FavoriteRepository:
         stmt = select(Favorite).where(
             Favorite.project_id == project_id,
             Favorite.member_id == member_id,
+            Favorite.is_deleted == False,
         )
         result = await self.session.execute(stmt)
         return result.scalar()
@@ -23,6 +25,8 @@ class FavoriteRepository:
         await self.session.flush()
         return favorite
 
-    async def delete_favorite(self, favorite: Favorite) -> None:
-        await self.session.delete(favorite)
-        await self.session.flush()
+    async def clear(self, project_id: UUID, member_id: UUID) -> None:
+        # Clear legacy duplicates as well as the current row.
+        await self.session.execute(delete(Favorite).where(
+            Favorite.project_id == project_id, Favorite.member_id == member_id,
+        ))

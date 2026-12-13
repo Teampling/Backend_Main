@@ -20,6 +20,7 @@ class UnreadCountOut(SQLModel):
 
 
 class NotificationOut(SQLModel):
+    invitation_token: str | None = None
     notification_id: UUID = Field(description="알림 고유키")
     event_type: NotificationEventType = Field(description="알림 유형")
     title: str = Field(description="알림 제목")
@@ -48,10 +49,11 @@ class NotificationOut(SQLModel):
     }
 
     @classmethod
-    def from_recipient(cls, recipient: NotificationRecipient) -> "NotificationOut":
+    def from_recipient(cls, recipient: NotificationRecipient, invitation_token: str | None = None) -> "NotificationOut":
         notification = recipient.notification
         return cls(
             notification_id=notification.id,
+            invitation_token=invitation_token,
             event_type=notification.event_type,
             title=notification.title,
             detail=notification.detail,

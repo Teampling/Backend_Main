@@ -1,18 +1,22 @@
 from __future__ import annotations
 
+from datetime import date
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
-from app.modules.project.repository import ProjectRepository
-from app.modules.work.models import Work
+from app.modules.work.models import Work, WorkAttachment, WorkChecklist, WorkEvent
 from app.modules.work.repository import WorkRepository
-from app.modules.work.schemas import WorkCreateIn, WorkUpdateIn
+from app.modules.work.schemas import (
+    ActivityIn, ActivityOut, ChecklistIn, ChecklistOut, EventOut, WorkCreateIn, WorkUpdateIn, day_boundary,
+)
 from app.modules.notification.events import NotificationEvents
-from app.shared.enums import WorkState
+from app.modules.notification.repository import OutboxEventRepository
+from app.shared.enums import NotificationEventType, NotificationTargetType, WorkState
 
 
 class WorkService:
@@ -20,8 +24,10 @@ class WorkService:
         self.session = session
         self.repository = repository
 
-    async def get(self, work_id: UUID, *, include_deleted: bool = False) -> Work:
-        work = await self.repository.get_by_id(work_id, include_deleted=include_deleted)
+    async def get(self, work_id: UUID, *, project_id: UUID, include_deleted: bool = False, lock: bool = False) -> Work:
+        work = await self.repository.get_by_id(
+            work_id, project_id=project_id, include_deleted=include_deleted, lock=lock,
+        )
         if not work:
             raise AppError.not_found(f"Work[{work_id}]")
         return work
@@ -33,28 +39,19 @@ class WorkService:
             author_id: UUID | None = None,
             project_id: UUID | None = None,
             states: list[WorkState] | None = None,
+            viewer_id: UUID | None = None,
+            relation: str = "authored",
+            due_after: date | None = None,
+            due_before: date | None = None,
             page: int = 1,
             size: int = 50,
             include_deleted: bool = False,
     ) -> dict[str, Any]:
-        offset = (page - 1) * size
-        items = await self.repository.list(
-            keyword=keyword,
-            author_id=author_id,
-            project_id=project_id,
-            states=states,
-            offset=offset,
-            limit=size,
-            include_deleted=include_deleted,
+        items, total = await self.repository.page(
+            keyword=keyword, author_id=author_id, project_id=project_id, states=states,
+            offset=(page - 1) * size, limit=size, include_deleted=include_deleted,
+            viewer_id=viewer_id, relation=relation, due_after=due_after, due_before=due_before,
         )
-        total = await self.repository.count(
-            keyword=keyword,
-            author_id=author_id,
-            project_id=project_id,
-            states=states,
-            include_deleted=include_deleted,
-        )
-
         return {
             "items": items,
             "total": total,
@@ -68,11 +65,15 @@ class WorkService:
     async def validate_assignees(self, project_id: UUID, assignee_ids: list[UUID]) -> None:
         if not assignee_ids:
             return
-        participants = set(await ProjectRepository(self.session).get_member_ids(project_id, include_leader=True))
+        participants = await self.repository.participants(project_id)
         if not set(assignee_ids).issubset(participants):
             raise AppError.bad_request("프로젝트 참여자만 작업 담당자로 지정할 수 있습니다.")
 
     async def create(self, actor_member_id: UUID, data: WorkCreateIn) -> Work:
+        if data.source_message_id:
+            existing = await self.repository.from_message(data.project_id, data.source_message_id, actor_member_id)
+            if existing:
+                return existing
         dump = data.model_dump()
         assignee_ids = dump.pop("assignee_ids", [])
         await self.validate_assignees(data.project_id, assignee_ids)
@@ -92,24 +93,33 @@ class WorkService:
                 recipient_ids=assignee_ids,
             )
             await self.session.commit()
-            return await self.get(work_id)
+            return await self.get(work_id, project_id=project_id)
 
         except IntegrityError as e:
             await self.session.rollback()
             raise AppError.bad_request("작업 생성 중 오류가 발생했습니다.") from e
 
-    async def update(self, target_work_id: UUID, actor_member_id: UUID, data: WorkUpdateIn) -> Work:
-        work = await self.get(target_work_id, include_deleted=False)
+    async def update(self, project_id: UUID, target_work_id: UUID, actor_member_id: UUID, data: WorkUpdateIn) -> Work:
+        work = await self.get(target_work_id, project_id=project_id, lock=True)
 
+        patch = data.calendar_patch(work.all_day)
         if actor_member_id != work.author_id:
-            raise AppError.forbidden("본인이 만든 작업만 수정할 수 있습니다.")
-
-        patch = data.model_dump(exclude_unset=True)
+            if set(patch) != {"state"} or actor_member_id not in work.assignee_ids:
+                raise AppError.forbidden("담당자는 작업 상태만 변경할 수 있습니다.")
         new_assignee_ids = patch.pop("assignee_ids", None)
         if new_assignee_ids is not None:
             await self.validate_assignees(work.project_id, new_assignee_ids)
+        if patch.get("all_day", work.all_day) and patch.keys() & {"all_day", "start_date", "end_date"}:
+            for key in ("start_date", "end_date"):
+                patch[key] = day_boundary(patch.get(key, getattr(work, key)), end=key == "end_date")
         if patch.get("start_date", work.start_date) > patch.get("end_date", work.end_date):
             raise AppError.bad_request("시작일은 종료일보다 빨라야 합니다.")
+        if any(k != "state" and getattr(work, k) != v for k, v in patch.items()) or (
+            new_assignee_ids is not None and set(new_assignee_ids) != set(work.assignee_ids)
+        ):
+            self.invalidate_review(work)
+        if patch.get("state") == WorkState.DONE and work.review_status not in ("none", "approved"):
+            raise AppError(409, "REVIEW_REQUIRED", "검토 승인 후 완료할 수 있습니다.")
         state_provided = "state" in patch
         prev_state = work.state
 
@@ -138,7 +148,8 @@ class WorkService:
                     assignee_ids = list(dict.fromkeys(new_assignee_ids))
                 else:
                     assignee_ids = await self.repository.get_assignee_ids(target_work_id)
-                recipients = list(dict.fromkeys([*assignee_ids, updated.author_id]))
+                participants = await self.repository.participants(project_id)
+                recipients = [m for m in dict.fromkeys([*assignee_ids, updated.author_id]) if m in participants]
                 NotificationEvents.work_status_changed(
                     self.session,
                     work_id=updated.id,
@@ -148,14 +159,14 @@ class WorkService:
                 )
 
             await self.session.commit()
-            return await self.get(target_work_id)
+            return await self.get(target_work_id, project_id=project_id)
 
         except IntegrityError as e:
             await self.session.rollback()
             raise AppError.bad_request("작업 수정 중 오류가 발생했습니다.") from e
 
-    async def delete(self, target_work_id: UUID, actor_member_id: UUID, *, hard: bool = False) -> None:
-        work = await self.get(target_work_id, include_deleted=True)
+    async def delete(self, project_id: UUID, target_work_id: UUID, actor_member_id: UUID, *, hard: bool = False) -> None:
+        work = await self.get(target_work_id, project_id=project_id, include_deleted=hard, lock=True)
 
         if actor_member_id != work.author_id:
             raise AppError.forbidden("본인 작업만 삭제할 수 있습니다.")
@@ -175,13 +186,10 @@ class WorkService:
             await self.session.rollback()
             raise
 
-    async def restore(self, work_id: UUID, actor_member_id: UUID) -> Work:
-        work = await self.repository.get_by_id(work_id, include_deleted=True)
-        if not work:
-            raise AppError.not_found(f"Work[{work_id}]")
-        
+    async def restore(self, project_id: UUID, work_id: UUID, actor_member_id: UUID) -> Work:
+        work = await self.get(work_id, project_id=project_id, include_deleted=True, lock=True)
         if actor_member_id != work.author_id:
-             raise AppError.forbidden("본인 작업만 복구할 수 있습니다.")
+            raise AppError.forbidden("본인 작업만 복구할 수 있습니다.")
              
         if not work.is_deleted:
             raise AppError.bad_request(f"Work[{work_id}]작업은 삭제된 상태가 아닙니다.")
@@ -202,3 +210,154 @@ class WorkService:
         except Exception:
             await self.session.rollback()
             raise
+
+    def latest_review_request(self, work_id: UUID):
+        return select(WorkEvent).where(
+            WorkEvent.work_id == work_id, WorkEvent.kind == "request",
+        ).order_by(WorkEvent.created_at.desc(), WorkEvent.id.desc()).limit(1)
+
+    async def activity(self, project_id: UUID, work_id: UUID) -> ActivityOut:
+        await self.get(work_id, project_id=project_id)
+        request = await self.session.scalar(self.latest_review_request(work_id).join(
+            Work, Work.id == WorkEvent.work_id,
+        ).where(Work.review_status == "requested", Work.is_deleted == False))
+        events = await self.session.scalars(select(WorkEvent).where(
+            WorkEvent.work_id == work_id
+        ).order_by(WorkEvent.created_at, WorkEvent.id))
+        checklist = await self.session.get(WorkChecklist, work_id)
+        return ActivityOut(events=[EventOut.model_validate(e) for e in events],
+                           checklist=checklist.items if checklist else [],
+                           review_request_id=request.id if request else None)
+
+    async def record(self, event: WorkEvent) -> EventOut:
+        self.session.add(event)
+        await self.session.flush()
+        result = EventOut.model_validate(event)
+        await self.session.commit()
+        return result
+
+    async def post_activity(self, project_id: UUID, work_id: UUID, actor: UUID, data: ActivityIn) -> EventOut:
+        work = await self.get(work_id, project_id=project_id, lock=True)
+        event = WorkEvent(work_id=work.id, actor_id=actor, body=data.body, kind=data.kind,
+                          url=str(data.url) if data.url else None)
+        if data.kind == "comment":
+            work.comment_count += 1
+            return await self.record(event)
+
+        if data.kind in ("result", "request"):
+            self.require_contributor(work, actor)
+            version = await self.session.scalar(select(func.max(WorkEvent.version)).where(
+                WorkEvent.work_id == work.id, WorkEvent.kind == "result"
+            ))
+            event.version = version
+            if data.kind == "result":
+                event.version = (version or 0) + 1
+                self.invalidate_review(work)
+            else:
+                if data.reviewer_id == actor or data.reviewer_id not in await self.repository.participants(project_id):
+                    raise AppError.bad_request("다른 프로젝트 참여자를 검토자로 지정하세요.")
+                attachment = await self.session.scalar(select(WorkEvent).where(
+                    WorkEvent.work_id == work.id, WorkEvent.kind == "attachment",
+                ).order_by(WorkEvent.created_at.desc(), WorkEvent.id.desc()).limit(1))
+                if version is None and attachment is None and not event.url:
+                    raise AppError(409, "REVIEW_RESULT_REQUIRED", "검토할 결과나 파일 또는 링크를 먼저 추가하세요.")
+                if attachment is not None:
+                    event.attachment_id = attachment.attachment_id
+                    event.filename = attachment.filename
+                    event.content_type = attachment.content_type
+                work.reviewer_id = event.reviewer_id = data.reviewer_id
+                work.review_status = "requested"
+                if work.state == WorkState.DONE:
+                    work.state = WorkState.DOING
+                label = f"v{version}" if version else "첨부 결과" if attachment else "링크 결과"
+                OutboxEventRepository(self.session).enqueue(
+                    event_type=NotificationEventType.WORK_STATUS_CHANGED,
+                    title=f"검토 요청 · {work.title}", detail=f"{label} · {data.body}",
+                    target_type=NotificationTargetType.WORK, target_id=work.id,
+                    project_id=project_id, recipient_ids=[data.reviewer_id],
+                )
+        else:
+            if work.reviewer_id != actor:
+                raise AppError.forbidden("지정된 검토자만 처리할 수 있습니다.")
+            if work.review_status != "requested":
+                raise AppError(409, "NO_PENDING_REVIEW", "대기 중인 검토 요청이 없습니다.")
+            request = await self.session.scalar(self.latest_review_request(work.id))
+            if request is None or request.id != data.review_request_id:
+                raise AppError(409, "STALE_REVIEW_REQUEST", "검토 요청이 변경되었습니다. 활동을 새로고침하세요.")
+            event.version = request.version
+            event.reviewer_id = actor
+            work.review_status = "approved" if data.kind == "approve" else "changes"
+        return await self.record(event)
+
+    @staticmethod
+    def invalidate_review(work: Work) -> None:
+        # Never reset a previously required review to 'none'.
+        if work.review_status != "none":
+            work.review_status = "changes"
+            if work.state == WorkState.DONE:
+                work.state = WorkState.DOING
+
+    @staticmethod
+    def require_contributor(work: Work, actor: UUID) -> None:
+        if actor != work.author_id and actor not in work.assignee_ids:
+            raise AppError.forbidden("작성자와 담당자만 변경할 수 있습니다.")
+
+    async def checklist(self, project_id: UUID, work_id: UUID, actor: UUID, data: ChecklistIn) -> list[ChecklistOut]:
+        work = await self.get(work_id, project_id=project_id, lock=True)
+        self.require_contributor(work, actor)
+        row = await self.session.get(WorkChecklist, work_id)
+        old = row.items if row else []
+        if work.author_id != actor and [v["text"] for v in old] != [v.text for v in data.items]:
+            raise AppError.forbidden("담당자는 체크 상태만 변경할 수 있습니다.")
+        items = []
+        for idx, item in enumerate(data.items):
+            same = idx < len(old) and old[idx]["text"] == item.text
+            items.append({"id": old[idx]["id"] if same else str(uuid4()), **item.model_dump()})
+        if items != old:
+            self.invalidate_review(work)
+            if not row:
+                row = WorkChecklist(work_id=work_id)
+                self.session.add(row)
+            row.items = items
+            work.checklist_total = len(items)
+            work.checklist_done = sum(item.done for item in data.items)
+            await self.session.commit()
+        return [ChecklistOut.model_validate(item) for item in items]
+
+    async def handover(self, project_id: UUID, work_id: UUID, actor: UUID, leader_id: UUID) -> Work:
+        if actor != leader_id:
+            raise AppError.forbidden("팀장만 인계받을 수 있습니다.")
+        work = await self.get(work_id, project_id=project_id, lock=True)
+        if work.author_id in await self.repository.participants(project_id):
+            raise AppError(409, "AUTHOR_PRESENT", "작성자가 아직 참여 중입니다.")
+        self.session.add(WorkEvent(work_id=work_id, actor_id=actor, kind="handover",
+                                   body=f"작성자 인계: {work.author_id}"))
+        work.author_id = leader_id
+        await self.session.commit()
+        return await self.get(work_id, project_id=project_id)
+
+    async def attach(self, project_id: UUID, work_id: UUID, actor: UUID,
+                     filename: str, mime: str, data: bytes) -> EventOut:
+        work = await self.get(work_id, project_id=project_id, lock=True)
+        self.require_contributor(work, actor)
+        if work.attachment_count >= 30:
+            raise AppError(409, "ATTACHMENT_LIMIT", "한 작업에 최대 30개까지 첨부할 수 있습니다.")
+        file = WorkAttachment(work_id=work_id, data=data)
+        self.session.add(file)
+        work.attachment_count += 1
+        if mime.startswith("image/"):
+            work.preview_id = file.id
+        self.invalidate_review(work)
+        return await self.record(WorkEvent(work_id=work_id, actor_id=actor, kind="attachment", body="",
+                                           filename=filename, content_type=mime, attachment_id=file.id))
+
+    async def download(self, project_id: UUID, work_id: UUID, attachment_id: UUID) -> tuple[str, str, bytes]:
+        query = (select(WorkEvent.filename, WorkEvent.content_type, WorkAttachment.data)
+                 .join(WorkAttachment, WorkAttachment.id == WorkEvent.attachment_id)
+                 .join(Work, Work.id == WorkAttachment.work_id)
+                 .where(Work.project_id == project_id, Work.id == work_id, Work.is_deleted.is_(False),
+                        WorkEvent.work_id == work_id, WorkEvent.kind == "attachment", WorkAttachment.id == attachment_id))
+        row = (await self.session.execute(query)).one_or_none()
+        if not row:
+            raise AppError.not_found("첨부파일")
+        return row.filename, row.content_type, row.data

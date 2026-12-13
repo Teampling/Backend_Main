@@ -1,14 +1,17 @@
-from typing import Annotated
+from datetime import date
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Query, Path
+from fastapi import APIRouter, Query, Path, Request, Response
 from starlette import status
 
 from app.core.exceptions import AppError
 from app.modules.member.dependencies import CurrentMemberDep
-from app.modules.project.dependencies import ProjectParticipantDep
-from app.modules.work.dependencies import WorkServiceDep
-from app.modules.work.schemas import WorkOut, WorkCreateIn, WorkUpdateIn
+from app.modules.work.attachments import MULTIPART, private_response, read_upload
+from app.modules.work.dependencies import ProjectParticipantDep, WorkServiceDep
+from app.modules.work.schemas import (
+    ActivityIn, ActivityOut, ChecklistIn, ChecklistOut, EventOut, WorkCreateIn, WorkOut, WorkUpdateIn,
+)
 from app.shared.enums import WorkState
 from app.shared.schemas import ApiResponse, PageOut
 
@@ -19,32 +22,32 @@ work_router = APIRouter(prefix="/work", tags=["Work"])
 project_work_router = APIRouter(prefix="/project/{project_id}/work", tags=["Project Work"])
 
 
-async def work_in_project(service: WorkServiceDep, work_id: UUID, project_id: UUID, *, include_deleted: bool = False):
-    work = await service.get(work_id, include_deleted=include_deleted)
-    if work.project_id != project_id:
-        raise AppError.not_found("해당 프로젝트에서 해당 작업")
-    return work
-
 # --- 전역 기능 ---
 
 @work_router.get(
     path="/me",
     response_model=ApiResponse[PageOut[WorkOut]],
     summary="내 작업 목록 조회",
-    description="내가 작성한 모든 작업 목록을 조회합니다.",
+    description="기본은 작성한 작업입니다. all은 담당 작업과 내 검토 대기 건도 포함합니다. 기한 필터는 한국 날짜 양끝 포함입니다.",
 )
 async def list_my_works(
         current_member: CurrentMemberDep,
         service: WorkServiceDep,
-        keyword: Annotated[str | None, Query(description="검색 키워드(제목, 상세내용)")] = None,
+        keyword: Annotated[str | None, Query(max_length=200, pattern=r"^[^\x00]*$", description="검색 키워드(제목, 상세내용)")] = None,
         project_id: Annotated[UUID | None, Query(description="프로젝트 ID")] = None,
+        relation: Literal["authored", "assigned", "all"] = "authored",
+        due_after: Annotated[date | None, Query(ge=date(2, 1, 1))] = None,
+        due_before: Annotated[date | None, Query(ge=date(2, 1, 1))] = None,
         states: Annotated[list[WorkState] | None, Query(description="상태 필터")] = None,
-        page: Annotated[int, Query(ge=1, description="페이지 번호")] = 1,
+        page: Annotated[int, Query(ge=1, le=1000000, description="페이지 번호")] = 1,
         size: Annotated[int, Query(ge=1, le=100, description="페이지 크기")] = 50,
 ):
     result = await service.list(
         keyword=keyword,
-        author_id=current_member.id,
+        viewer_id=current_member.id,
+        relation=relation,
+        due_after=due_after,
+        due_before=due_before,
         project_id=project_id,
         states=states,
         page=page,
@@ -73,10 +76,10 @@ async def list_my_works(
 async def list_project_works(
         project: ProjectParticipantDep,
         service: WorkServiceDep,
-        keyword: Annotated[str | None, Query(description="검색 키워드(제목, 상세내용)")] = None,
+        keyword: Annotated[str | None, Query(max_length=200, pattern=r"^[^\x00]*$", description="검색 키워드(제목, 상세내용)")] = None,
         author_id: Annotated[UUID | None, Query(description="작성자 ID")] = None,
         states: Annotated[list[WorkState] | None, Query(description="상태 필터")] = None,
-        page: Annotated[int, Query(ge=1, description="페이지 번호")] = 1,
+        page: Annotated[int, Query(ge=1, le=1000000, description="페이지 번호")] = 1,
         size: Annotated[int, Query(ge=1, le=100, description="페이지 크기")] = 50,
         include_deleted: Annotated[bool, Query(description="soft delete된 데이터 포함 여부")] = False,
 ):
@@ -157,7 +160,7 @@ async def get_project_work(
         work_id: Annotated[UUID, Path(..., description="조회할 work의 id")],
         include_deleted: Annotated[bool, Query(description="soft delete된 데이터 포함 여부")] = False,
 ):
-    work = await work_in_project(service, work_id, project.id, include_deleted=include_deleted)
+    work = await service.get(work_id, project_id=project.id, include_deleted=include_deleted)
         
     return ApiResponse.success(
         code="WORK_FETCHED",
@@ -169,7 +172,7 @@ async def get_project_work(
     path="/{work_id}",
     response_model=ApiResponse[WorkOut],
     summary="작업 정보 수정",
-    description="기존 작업을 수정합니다. 본인 작업만 가능합니다."
+    description="작성자는 작업을 수정하고 담당자는 상태만 변경할 수 있습니다."
 )
 async def update_project_work(
         project: ProjectParticipantDep,
@@ -178,8 +181,8 @@ async def update_project_work(
         work_id: Annotated[UUID, Path(description="수정할 work의 ID")],
         data: WorkUpdateIn,
 ):
-    await work_in_project(service, work_id, project.id)
     updated = await service.update(
+        project_id=project.id,
         target_work_id=work_id,
         actor_member_id=current_member.id,
         data=data
@@ -203,8 +206,8 @@ async def delete_project_work(
         work_id: Annotated[UUID, Path(description="삭제할 작업의 ID")],
         hard: Annotated[bool, Query(description="true면 hard delete, false면 soft delete")] = False,
 ):
-    await work_in_project(service, work_id, project.id, include_deleted=hard)
     await service.delete(
+        project_id=project.id,
         target_work_id=work_id,
         actor_member_id=current_member.id,
         hard=hard
@@ -227,10 +230,47 @@ async def restore_project_work(
         current_member: CurrentMemberDep,
         work_id: Annotated[UUID, Path(description="복구할 work의 ID")],
 ):
-    await work_in_project(service, work_id, project.id, include_deleted=True)
-    restored = await service.restore(work_id, actor_member_id=current_member.id)
+    restored = await service.restore(project.id, work_id, actor_member_id=current_member.id)
     return ApiResponse.success(
         code="WORK_RESTORED",
         message="Work 복구 성공",
         data=WorkOut.model_validate(restored)
     )
+
+
+@project_work_router.get("/{work_id}/activity", response_model=ApiResponse[ActivityOut])
+async def get_activity(project: ProjectParticipantDep, service: WorkServiceDep, work_id: UUID):
+    return ApiResponse.success(await service.activity(project.id, work_id))
+
+
+@project_work_router.post("/{work_id}/activity", response_model=ApiResponse[EventOut])
+async def post_activity(project: ProjectParticipantDep, service: WorkServiceDep,
+                        current_member: CurrentMemberDep, work_id: UUID, data: ActivityIn):
+    return ApiResponse.success(await service.post_activity(project.id, work_id, current_member.id, data))
+
+
+@project_work_router.put("/{work_id}/checklist", response_model=ApiResponse[list[ChecklistOut]])
+async def replace_checklist(project: ProjectParticipantDep, service: WorkServiceDep,
+                            current_member: CurrentMemberDep, work_id: UUID, data: ChecklistIn):
+    return ApiResponse.success(await service.checklist(project.id, work_id, current_member.id, data))
+
+
+@project_work_router.post("/{work_id}/handover", response_model=ApiResponse[WorkOut])
+async def handover(project: ProjectParticipantDep, service: WorkServiceDep,
+                   current_member: CurrentMemberDep, work_id: UUID):
+    work = await service.handover(project.id, work_id, current_member.id, project.leader_id)
+    return ApiResponse.success(WorkOut.model_validate(work))
+
+
+@project_work_router.post("/{work_id}/attachments", response_model=ApiResponse[EventOut], openapi_extra=MULTIPART)
+async def upload_attachment(project: ProjectParticipantDep, service: WorkServiceDep,
+                            current_member: CurrentMemberDep, work_id: UUID, request: Request):
+    filename, mime, data = await read_upload(request)
+    result = await service.attach(project.id, work_id, current_member.id, filename, mime, data)
+    return ApiResponse.success(result)
+
+
+@project_work_router.get("/{work_id}/attachments/{attachment_id}", response_class=Response)
+async def download_attachment(project: ProjectParticipantDep, service: WorkServiceDep,
+                              work_id: UUID, attachment_id: UUID):
+    return private_response(*await service.download(project.id, work_id, attachment_id))

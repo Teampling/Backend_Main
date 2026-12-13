@@ -1,4 +1,5 @@
 import base64
+from functools import cached_property
 from io import BytesIO
 from pathlib import Path
 from typing import Annotated
@@ -21,6 +22,15 @@ class OCIObjectStorageClient:
     }
 
     def __init__(self) -> None:
+        self.bucket_name = settings.OCI_OBJECT_STORAGE_BUCKET
+        self.namespace = settings.OCI_OBJECT_STORAGE_NAMESPACE
+        self.base_url = (
+            f"https://objectstorage.{settings.OCI_REGION}.oraclecloud.com"
+        )
+
+    @cached_property
+    def client(self) -> oci.object_storage.ObjectStorageClient:
+        # Authentication and plain profile reads do not depend on OCI.
         key_content = base64.b64decode(settings.OCI_API_KEY_PEM).decode()
 
         config = {
@@ -31,14 +41,11 @@ class OCIObjectStorageClient:
             "region": settings.OCI_REGION,
         }
 
-        self.bucket_name = settings.OCI_OBJECT_STORAGE_BUCKET
-        self.namespace = settings.OCI_OBJECT_STORAGE_NAMESPACE
-        self.base_url = (
-            f"https://objectstorage.{settings.OCI_REGION}.oraclecloud.com"
-        )
+        return oci.object_storage.ObjectStorageClient(config)
 
-        self.client = oci.object_storage.ObjectStorageClient(config)
-        self.upload_manager = oci.object_storage.UploadManager(self.client)
+    @cached_property
+    def upload_manager(self) -> oci.object_storage.UploadManager:
+        return oci.object_storage.UploadManager(self.client)
 
     async def upload_object(
             self,

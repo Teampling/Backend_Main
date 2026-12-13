@@ -34,6 +34,7 @@ class NotificationService:
         )
         return {
             "items": items,
+            "invites": await self.repository.active_invites(member_id, items),
             "page": page,
             "size": size,
             "total": total,
