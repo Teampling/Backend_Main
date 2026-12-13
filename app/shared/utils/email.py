@@ -1,3 +1,4 @@
+import logging
 import random
 import string
 import aiosmtplib
@@ -6,12 +7,14 @@ from email.mime.multipart import MIMEMultipart
 from app.core.config import settings
 from app.core.redis import redis_client
 
+logger = logging.getLogger(__name__)
+
 async def send_email(subject: str, recipient: str, body: str):
     """
     aiosmtplib를 사용하여 이메일을 비동기로 발송합니다.
     """
     if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
-        print(f"SMTP 설정이 없어 이메일을 발송하지 않았습니다. [To: {recipient}, Code/Body: {body}]")
+        logger.warning("SMTP 설정이 없어 이메일을 발송하지 않았습니다.")
         return
 
     message = MIMEMultipart()
@@ -31,9 +34,8 @@ async def send_email(subject: str, recipient: str, body: str):
             password=settings.SMTP_PASSWORD,
             start_tls=True,
         )
-    except Exception as e:
-        print(f"이메일 발송 중 오류 발생: {str(e)}")
-        # 실제 운영 환경에서는 로거를 사용하세요.
+    except Exception:
+        logger.warning("이메일 발송 중 오류가 발생했습니다.")
 
 def generate_verification_code(length: int = 6) -> str:
     """

@@ -1,6 +1,7 @@
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
+from sqlalchemy import Index
 from sqlmodel import Field, Relationship
 
 from app.shared.models.base import BaseModel
@@ -11,6 +12,7 @@ if TYPE_CHECKING:
 
 class Favorite(BaseModel, table=True):
     __tablename__ = "favorites"
+    __table_args__ = (Index("ix_favorite_member_project", "member_id", "project_id"),)
 
     project: "Project" = Relationship(back_populates="favorites")
     member: "Member" = Relationship(back_populates="favorites")

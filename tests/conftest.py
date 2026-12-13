@@ -29,6 +29,13 @@ async def engine():
 
 @pytest_asyncio.fixture(scope="session", autouse=True)
 async def prepare_database(engine):
+    # This fixture calls drop_all; refuse non-test databases before touching the schema.
+    url = engine.url
+    if (settings.APP_ENV != "test" or url.host not in {"localhost", "127.0.0.1", "::1"}
+            or not url.database or not (url.database.startswith("test_")
+                                       or url.database.endswith("_test") or url.database == "testdb"
+                                       or url.database in {"teamtest", "worktest", "talktest", "noticetest"} and url.port == 55486)):
+        pytest.exit("A dedicated local test database is required", returncode=2)
     async with engine.begin() as conn:
         await conn.run_sync(SQLModel.metadata.create_all)
 

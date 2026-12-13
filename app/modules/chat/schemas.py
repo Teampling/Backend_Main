@@ -27,6 +27,7 @@ class ChatMessageOut(SQLModel):
 
 
 class ChatRoomOut(SQLModel):
+    project_wide: bool = False
     id: UUID = Field(description="채팅방 고유키")
     project_id: UUID = Field(description="프로젝트 고유키")
     type: ChatRoomType = Field(description="채팅방 유형(group/direct)")

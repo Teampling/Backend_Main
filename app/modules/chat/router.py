@@ -1,10 +1,12 @@
 import json
 import asyncio
+from contextlib import suppress
 from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Path, Query, WebSocket, WebSocketDisconnect
 
+from app.core.exceptions import AppError
 from app.modules.chat.dependencies import ChatServiceDep
 from app.modules.chat.service import manager
 from app.modules.chat.schemas import ChatRoomOut, ChatMessageOut, DirectChatRoomCreateIn
@@ -77,8 +79,10 @@ async def get_messages(
         room_id: Annotated[UUID, Path(description="채팅방 ID")],
         limit: Annotated[int, Query(ge=1, le=100, description="조회 개수")] = 50,
         offset: Annotated[int, Query(ge=0, description="조회 시작 위치")] = 0,
+        q: Annotated[str | None, Query(min_length=1, max_length=200)] = None,
+        around_id: UUID | None = None,
 ):
-    messages = await service.get_history(room_id, current_member.id, limit, offset)
+    messages = await service.get_history(room_id, current_member.id, limit, offset, q=q, around_id=around_id)
     return ApiResponse.success(
         code="CHAT_MESSAGE_LIST_FETCHED",
         message="채팅 이력 조회 성공",
@@ -152,29 +156,42 @@ async def project_websocket(
         return
 
     member_id, username = current_member.id, current_member.username
-    rooms = await chat_service.list_rooms(project_id, member_id)
-    room_ids = {room.id for room in rooms}
-    for rid in room_ids:
-        await manager.connect(rid, websocket)
-
-    # 제어 채널 구독 태스크 시작 (접속 후 생긴 방을 실시간으로 구독)
-    project_task = asyncio.create_task(
-        manager.subscribe_project_events(project_id, member_id, websocket, room_ids)
-    )
-
+    room_ids: set[UUID] = set()
+    project_task: asyncio.Task | None = None
     focused_room: UUID | None = None
 
     try:
+        rooms = await chat_service.list_rooms(project_id, member_id)
+        room_ids.update(room.id for room in rooms)
+        for rid in room_ids:
+            await manager.connect(rid, websocket, project_id, member_id)
+
+        project_task = asyncio.create_task(
+            manager.subscribe_project_events(project_id, member_id, websocket, room_ids)
+        )
+
         while True:
-            data = await websocket.receive_text()
+            # Idle connections also release their subscriptions and presence after removal.
+            try:
+                data = await asyncio.wait_for(websocket.receive_text(), timeout=5)
+            except TimeoutError:
+                if not await manager.is_project_participant(project_id, member_id):
+                    await websocket.close(code=1008)
+                    return
+                continue
+
+            if not await manager.is_project_participant(project_id, member_id):
+                await websocket.close(code=1008)
+                return
+
             payload = json.loads(data)
             event_type = payload.get("type")
-
-            if event_type == "message":
+            if event_type in ("message", "typing_start", "typing_stop", "focus"):
                 rid = UUID(payload["room_id"])
-                if rid not in room_ids:
+                if rid not in room_ids or not await manager.can_deliver(rid, project_id, member_id):
                     continue
 
+            if event_type == "message":
                 content = (payload.get("content") or "").strip()
 
                 if not content:
@@ -191,10 +208,6 @@ async def project_websocket(
                 )
 
             elif event_type in ("typing_start", "typing_stop"):
-                rid = UUID(payload["room_id"])
-                if rid not in room_ids:
-                    continue
-
                 await manager.publish(
                     rid,
                     {
@@ -209,10 +222,6 @@ async def project_websocket(
                 )
 
             elif event_type == "focus":
-                rid = UUID(payload["room_id"])
-                if rid not in room_ids:
-                    continue
-
                 await manager.switch_focus(member_id, username, focused_room, rid)
                 focused_room = rid
 
@@ -222,10 +231,15 @@ async def project_websocket(
 
     except WebSocketDisconnect:
         pass
+    except AppError as error:
+        await websocket.close(code=1008 if error.status_code == 403 else 1011)
     except Exception:
         await websocket.close(code=1011)  # Internal Error
     finally:
-        project_task.cancel()
+        if project_task is not None:
+            project_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await project_task
         for rid in list(room_ids):
             manager.disconnect(rid, websocket)
 

@@ -2,12 +2,15 @@ from uuid import UUID
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, Depends, status
+from fastapi import APIRouter, Path, Query, Response, status
 
+from app.modules.favorite.dependencies import FavoriteServiceDep
+from app.modules.favorite.schemas import FavoriteIn, FavoriteOut
 from app.modules.member.dependencies import CurrentMemberDep, OptionalMemberDep
 from app.modules.project.dependencies import ProjectServiceDep, ProjectLeaderDep, ProjectParticipantDep
+from app.core.exceptions import AppError
 from app.modules.project.schemas import (
-    ProjectOut, ProjectCreateIn, ProjectUpdateIn,
+    InvitationPreview, InvitationPreviewIn, InvitationRecord, ProjectOut, ProjectCreateIn, ProjectUpdateIn,
     ProjectMemberOut, ProjectInviteIn, ProjectInvitationOut, ProjectTransferLeaderIn
 )
 from app.shared.schemas import ApiResponse, PageOut
@@ -23,7 +26,7 @@ router = APIRouter(prefix="/project", tags=["Project"])
 async def list_projects(
         service: ProjectServiceDep,
         current_member: OptionalMemberDep,
-        keyword: Annotated[str | None, Query(description="검색 키워드 (이름, 상세설명)", example="팀플")] = None,
+        keyword: Annotated[str | None, Query(description="검색 키워드 (이름, 상세설명)", examples=["팀플"])] = None,
         start_after: Annotated[datetime | None, Query(description="조회 시작일 (이 날짜 이후 시작된 프로젝트)")] = None,
         end_before: Annotated[datetime | None, Query(description="조회 종료일 (이 날짜 이전 종료된 프로젝트)")] = None,
         page: Annotated[int, Query(ge=1, description="페이지 번호")] = 1,
@@ -39,13 +42,7 @@ async def list_projects(
         include_deleted=include_deleted,
     )
 
-    items = []
-    for item in result["items"]:
-        p = ProjectOut.model_validate(item)
-        if current_member:
-            p.is_leader = (item.leader_id == current_member.id)
-            p.is_member = await service.is_member(item.id, current_member.id)
-        items.append(p)
+    items = await service.present(result["items"], current_member.id if current_member else None)
 
     return ApiResponse.success(
         code="PROJECT_LIST_FETCHED",
@@ -76,12 +73,7 @@ async def list_my_projects(
         size=size,
     )
 
-    items = []
-    for item in result["items"]:
-        p = ProjectOut.model_validate(item)
-        p.is_leader = (item.leader_id == current_member.id)
-        p.is_member = True # 내 프로젝트 목록이므로 항상 True
-        items.append(p)
+    items = await service.present(result["items"], current_member.id)
 
     return ApiResponse.success(
         code="MY_PROJECT_LIST_FETCHED",
@@ -107,11 +99,8 @@ async def get_project(
         include_deleted: Annotated[bool, Query(description="soft delete된 데이터 포함 여부")] = False,
 ):
     project = await service.get(project_id, include_deleted=include_deleted)
-    data = ProjectOut.model_validate(project)
-    if current_member:
-        data.is_leader = (project.leader_id == current_member.id)
-        data.is_member = await service.is_member(project.id, current_member.id)
-        
+    [data] = await service.present([project], current_member.id if current_member else None)
+
     return ApiResponse.success(
         code="PROJECT_FETCHED",
         message="Project 조회 성공",
@@ -137,7 +126,7 @@ async def create_project(
     return ApiResponse.success(
         code="PROJECT_CREATED",
         message="프로젝트 생성 성공",
-        data=ProjectOut.model_validate(created)
+        data=ProjectOut.model_validate(created, update={"is_member": True, "is_leader": True})
     )
 
 @router.patch(
@@ -158,7 +147,7 @@ async def update_project(
     return ApiResponse.success(
         code="PROJECT_UPDATED",
         message="project 수정 성공",
-        data=ProjectOut.model_validate(updated),
+        data=(await service.present([updated], updated.leader_id))[0],
     )
 
 @router.delete(
@@ -196,7 +185,7 @@ async def restore_project(
     return ApiResponse.success(
         code="PROJECT_RESTORED",
         message="프로젝트 복구 성공",
-        data=ProjectOut.model_validate(restored)
+        data=(await service.present([restored], restored.leader_id))[0]
     )
 
 @router.get(
@@ -243,9 +232,15 @@ async def invite_project_member(
 async def accept_project_invitation(
         service: ProjectServiceDep,
         current_member: CurrentMemberDep,
-        token: Annotated[str, Query(..., description="초대 토큰")],
+        response: Response,
+        payload: InvitationPreviewIn | None = None,
+        token: Annotated[str | None, Query(description="이전 클라이언트용 토큰")] = None,
 ):
-    invitation = await service.accept_invitation(token, current_member.id)
+    response.headers["Cache-Control"] = "private, no-store"
+    value = payload.token if payload else token
+    if not value:
+        raise AppError.bad_request("초대 토큰이 필요합니다.")
+    invitation = await service.answer_invitation(value, current_member.id, accept=True)
     return ApiResponse.success(
         code="PROJECT_INVITATION_ACCEPTED",
         message="프로젝트 초대를 수락했습니다.",
@@ -261,9 +256,15 @@ async def accept_project_invitation(
 async def decline_project_invitation(
         service: ProjectServiceDep,
         current_member: CurrentMemberDep,
-        token: Annotated[str, Query(..., description="초대 토큰")],
+        response: Response,
+        payload: InvitationPreviewIn | None = None,
+        token: Annotated[str | None, Query(description="이전 클라이언트용 토큰")] = None,
 ):
-    invitation = await service.decline_invitation(token, current_member.id)
+    response.headers["Cache-Control"] = "private, no-store"
+    value = payload.token if payload else token
+    if not value:
+        raise AppError.bad_request("초대 토큰이 필요합니다.")
+    invitation = await service.answer_invitation(value, current_member.id, accept=False)
     return ApiResponse.success(
         code="PROJECT_INVITATION_DECLINED",
         message="프로젝트 초대를 거절했습니다.",
@@ -318,18 +319,51 @@ async def transfer_project_leadership(
     project: ProjectLeaderDep,
     data: ProjectTransferLeaderIn,
 ):
+    actor_id = current_member.id
     updated = await service.transfer_leader(
         project_id=project.id,
         actor_member_id=current_member.id,
         new_leader_member_id=data.member_id,
     )
 
-    result = ProjectOut.model_validate(updated)
-    result.is_leader = False
-    result.is_member = True
+    [result] = await service.present([updated], actor_id)
 
     return ApiResponse.success(
         code="PROJECT_LEADERSHIP_TRANSFERRED",
         message="프로젝트 리더를 위임했습니다.",
         data=result,
     )
+
+
+@router.put("/{project_id}/favorite", response_model=ApiResponse[FavoriteOut])
+async def set_project_favorite(
+    project_id: UUID, data: FavoriteIn, current_member: CurrentMemberDep, service: FavoriteServiceDep,
+):
+    enabled = await service.favorite(project_id, current_member.id, data.favorite)
+    return ApiResponse.success(data=FavoriteOut(project_id=project_id, is_favorite=enabled))
+
+
+@router.post("/invite/preview", response_model=ApiResponse[InvitationPreview])
+async def preview_project_invitation(
+    service: ProjectServiceDep, current_member: CurrentMemberDep, payload: InvitationPreviewIn, response: Response,
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return ApiResponse.success(data=await service.preview_invitation(payload.token, current_member.id))
+
+
+@router.get("/{project_id}/invitations", response_model=ApiResponse[list[InvitationRecord]])
+async def list_project_invitations(service: ProjectServiceDep, project: ProjectLeaderDep, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    return ApiResponse.success(data=await service.invitations(project.id))
+
+
+@router.post("/{project_id}/invitations/{invitation_id}/resend", response_model=ApiResponse[ProjectInvitationOut])
+async def resend_project_invitation(service: ProjectServiceDep, project: ProjectLeaderDep, invitation_id: UUID):
+    invitation = await service.manage_invitation(project.id, invitation_id, resend=True)
+    return ApiResponse.success(data=ProjectInvitationOut.model_validate(invitation))
+
+
+@router.delete("/{project_id}/invitations/{invitation_id}", response_model=ApiResponse[ProjectInvitationOut])
+async def cancel_project_invitation(service: ProjectServiceDep, project: ProjectLeaderDep, invitation_id: UUID):
+    invitation = await service.manage_invitation(project.id, invitation_id, resend=False)
+    return ApiResponse.success(data=ProjectInvitationOut.model_validate(invitation))

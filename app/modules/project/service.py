@@ -11,10 +11,19 @@ from app.core.exceptions import AppError
 from app.modules.member.repository import MemberRepository
 from app.modules.project.models import Project, ProjectInvitation, ProjectMember
 from app.modules.project.repository import ProjectRepository
-from app.modules.project.schemas import ProjectCreateIn, ProjectUpdateIn
+from app.modules.project.schemas import InvitationPreview, InvitationRecord, ProjectCreateIn, ProjectOut, ProjectUpdateIn
 from app.modules.notification.events import NotificationEvents
 from app.shared.enums import InvitationStatus
 from app.shared.utils.email import send_email
+
+
+RESEND_INTERVAL = timedelta(minutes=1)
+
+
+def invitation_status(invitation: ProjectInvitation, now: datetime) -> InvitationStatus:
+    if invitation.status == InvitationStatus.PENDING and invitation.expires_at <= now:
+        return InvitationStatus.EXPIRED
+    return invitation.status
 
 
 class ProjectService:
@@ -32,6 +41,25 @@ class ProjectService:
         project = await self.repository.get_by_id(project_id, include_deleted=include_deleted)
         if not project:
             raise AppError.not_found(f"Project[{project_id}]")
+        return project
+
+    async def present(self, projects: list[Project], member_id: UUID | None) -> list[ProjectOut]:
+        items = [ProjectOut.model_validate(project) for project in projects]
+        if items and member_id:
+            joined, pinned = await self.repository.member_flags([item.id for item in items], member_id)
+            for item in items:
+                item.is_leader = item.leader_id == member_id
+                item.is_member = item.is_leader or item.id in joined
+                item.favorite = item.is_member and item.id in pinned
+            deadlines = await self.repository.next_deadlines([item.id for item in items if item.is_member])
+            for item in items:
+                item.next_due = deadlines.get(item.id)
+        return items
+
+    async def locked_project(self, project_id: UUID, *, include_deleted: bool = False) -> Project:
+        project = await self.repository.lock(project_id)
+        if not project or (project.is_deleted and not include_deleted):
+            raise AppError.not_found("프로젝트")
         return project
 
     async def create(self, actor_member_id: UUID, data: ProjectCreateIn) -> Project:
@@ -120,7 +148,7 @@ class ProjectService:
             raise AppError.not_found(f"Project[{project_id}]")
 
         member_count = await self.repository.get_member_count(project_id)
-        if member_count > 1:
+        if member_count > 0:
             raise AppError.bad_request("나를 제외한 팀원이 남아있는 프로젝트는 삭제할 수 없습니다. 모든 팀원을 내보낸 후 삭제해주세요.")
 
         try:
@@ -139,13 +167,14 @@ class ProjectService:
             raise
 
     async def restore(self, project_id: UUID) -> Project:
-        project = await self.repository.get_by_id(project_id, include_deleted=True)
+        project = await self.repository.lock(project_id)
         if not project:
             raise AppError.not_found(f"Project[{project_id}]")
         if not project.is_deleted:
             raise AppError.bad_request(f"Project[{project_id}]프로젝트는 삭제된 상태가 아닙니다.")
 
         try:
+            await self.repository.cancel_pending(project_id)
             project.is_deleted = False
             project.deleted_at = None
 
@@ -189,105 +218,117 @@ class ProjectService:
 
         return result
 
-    async def invite_member(self, project_id: UUID, member_id: UUID) -> ProjectInvitation:
-        """
-        특정 회원을 프로젝트에 초대합니다.
-        """
-        project = await self.get(project_id)
-        invitee = await self.member_repository.get_by_id(member_id)
-        if not invitee:
-            raise AppError.not_found(f"회원[{member_id}]")
-        
-        # 이미 멤버인지 확인
-        if await self.repository.is_member(project_id, invitee.id):
-            raise AppError.bad_request("이미 프로젝트의 멤버입니다.")
+    async def invitations(self, project_id: UUID) -> "list[InvitationRecord]":
+        await self.get(project_id)
+        now = datetime.now(timezone.utc)
+        records = []
+        for invitation, email, username in await self.repository.invitation_history(project_id):
+            sent = invitation.sent_at or invitation.created_at
+            records.append(InvitationRecord(
+                id=invitation.id, project_id=project_id, member_id=invitation.member_id,
+                email=email, username=username, status=invitation_status(invitation, now).value,
+                sent_at=sent, expires_at=invitation.expires_at, resend_at=sent + RESEND_INTERVAL,
+            ))
+        return records
 
-        # 초대장 생성
-        token = secrets.token_urlsafe(32)
-        invitation = ProjectInvitation(
-            project_id=project_id,
-            member_id=member_id,
-            token=token,
-            expires_at=datetime.now(timezone.utc) + timedelta(days=7),
-            status=InvitationStatus.PENDING
-        )
-
-        saved = await self.repository.save_invitation(invitation)
-        
-        # 이메일 발송
-        invite_url = f"{settings.FRONTEND_URL}/project/invite/accept?token={token}"
-        subject = f"[Teampling] {project.name} 프로젝트 초대"
-        body = f"{invitee.username}님, {project.name} 프로젝트에 초대되었습니다.\n\n수락하시려면 아래 링크를 클릭하세요:\n{invite_url}"
-        
-        await send_email(subject, invitee.email, body)
-
-        NotificationEvents.project_invited(
-            self.session,
-            project_id=project_id,
-            project_name=project.name,
-            recipient_ids=[member_id],
-        )
-        await self.session.commit()
-        await self.session.refresh(saved)
-        return saved
-
-    async def accept_invitation(self, token: str, current_member_id: UUID) -> ProjectInvitation:
-        """
-        초대를 수락합니다.
-        """
-        invitation = await self.repository.get_invitation_by_token(token)
-        if not invitation or invitation.status != InvitationStatus.PENDING:
-            raise AppError.not_found("유효한 초대")
-        
-        if invitation.expires_at < datetime.now(timezone.utc):
-            invitation.status = InvitationStatus.EXPIRED
-            await self.session.commit()
-            raise AppError.bad_request("만료된 초대입니다.")
-        
-        if invitation.member_id != current_member_id:
-            raise AppError.forbidden("본인에게 발송된 초대가 아닙니다.")
-
-        # 이미 멤버인지 다시 확인
-        if not await self.repository.is_member(invitation.project_id, current_member_id):
-            project_member = ProjectMember(
-                project_id=invitation.project_id,
-                member_id=current_member_id
-            )
-            self.session.add(project_member)
-
-        invitation.status = InvitationStatus.ACCEPTED
-
-        project = await self.get(invitation.project_id)
-        NotificationEvents.project_member_joined(
-            self.session,
-            project_id=invitation.project_id,
-            project_name=project.name,
-            recipient_ids=[project.leader_id],
-        )
+    async def manage_invitation(self, project_id: UUID, invitation_id: UUID, *, resend: bool) -> ProjectInvitation:
+        await self.get(project_id)
+        invitation = await self.repository.invitation(project_id, invitation_id)
+        if not invitation:
+            raise AppError.not_found("초대")
+        status = invitation_status(invitation, datetime.now(timezone.utc))
+        if status != InvitationStatus.PENDING and not (resend and status == InvitationStatus.EXPIRED):
+            raise AppError(409, "INVITATION_CLOSED", "이미 처리된 초대입니다.")
+        if resend:
+            return await self.invite_member(project_id, invitation.member_id, previous=invitation)
+        invitation.status = InvitationStatus.CANCELLED
         await self.session.commit()
         await self.session.refresh(invitation)
         return invitation
 
-    async def decline_invitation(self, token: str, current_member_id: UUID) -> ProjectInvitation:
-        """
-        초대를 거절합니다.
-        """
-        invitation = await self.repository.get_invitation_by_token(token)
-        if not invitation or invitation.status != InvitationStatus.PENDING:
-            raise AppError.not_found("유효한 초대")
-        
-        if invitation.member_id != current_member_id:
-            raise AppError.forbidden("본인에게 발송된 초대가 아닙니다.")
+    async def invite_member(
+        self, project_id: UUID, member_id: UUID, *, previous: ProjectInvitation | None = None,
+    ) -> ProjectInvitation:
+        # ProjectLeaderDep holds the project lock until the outbox and invitation commit together.
+        project = await self.get(project_id)
+        invitee = await self.member_repository.get_by_id(member_id)
+        if not invitee:
+            raise AppError.not_found("회원")
+        if await self.is_member(project_id, member_id):
+            raise AppError.bad_request("이미 프로젝트의 멤버입니다.")
+        history = await self.repository.invitation_history(project_id, member_id)
+        now = datetime.now(timezone.utc)
+        if previous is None and any(
+            invitation_status(item, now) == InvitationStatus.PENDING for item, _, _ in history
+        ):
+            raise AppError(409, "INVITATION_PENDING", "대기 중인 초대가 있습니다. 초대 목록에서 재전송하세요.")
+        if history:
+            last = history[0][0]
+            if (last.sent_at or last.created_at) + RESEND_INTERVAL > now:
+                raise AppError(429, "INVITATION_THROTTLED", "마지막 초대에서 1분 후 다시 보낼 수 있습니다.")
 
-        invitation.status = InvitationStatus.DECLINED
+        if previous is not None:
+            # Supersede legacy duplicates while the project lock is held.
+            for item, _, _ in history:
+                if item.id != previous.id and invitation_status(item, now) == InvitationStatus.PENDING:
+                    item.status = InvitationStatus.CANCELLED
 
-        project = await self.get(invitation.project_id)
-        NotificationEvents.project_invitation_declined(
-            self.session,
-            project_id=invitation.project_id,
-            project_name=project.name,
-            recipient_ids=[project.leader_id],
+        invitation = previous or ProjectInvitation(project_id=project_id, member_id=member_id)
+        invitation.token = secrets.token_urlsafe(32)
+        invitation.inviter_id = project.leader_id
+        invitation.sent_at = now
+        invitation.expires_at = now + timedelta(days=7)
+        invitation.status = InvitationStatus.PENDING
+        await self.repository.save_invitation(invitation)
+        recipient = invitee.email
+        invite_url = f"{settings.FRONTEND_URL.rstrip('/')}/#invite/{invitation.token}"
+        subject = f"[Teampling] {project.name} 프로젝트 초대"
+        body = f"{project.name} 프로젝트에 초대되었습니다. 7일 안에 초대를 확인하세요.\n{invite_url}"
+        NotificationEvents.project_invited(
+            self.session, project_id=project_id, project_name=project.name, recipient_ids=[member_id],
         )
+        await self.session.commit()
+        await send_email(subject, recipient, body)
+        await self.session.refresh(invitation)
+        return invitation
+
+    async def _recipient(self, token: str, member_id: UUID, *, preview: bool = False):
+        invitation = await self.repository.recipient_invitation(token, member_id)
+        if not invitation:
+            raise AppError.not_found("유효한 초대")
+        if preview:
+            project = await self.repository.get_by_id(invitation.project_id)
+        else:
+            project = await self.repository.lock(invitation.project_id)
+            # Resend/cancel/delete may have won the project lock. Recheck the original token.
+            invitation = await self.repository.recipient_invitation(token, member_id)
+        if not invitation or not project or project.is_deleted:
+            raise AppError.not_found("유효한 초대")
+        if invitation_status(invitation, datetime.now(timezone.utc)) == InvitationStatus.EXPIRED:
+            raise AppError(410, "INVITATION_EXPIRED", "만료된 초대입니다. 팀장에게 다시 초대를 요청하세요.")
+        joined = await self.is_member(project.id, member_id)
+        if invitation.status != InvitationStatus.PENDING and not (
+            preview and joined and invitation.status == InvitationStatus.ACCEPTED
+        ):
+            raise AppError.not_found("유효한 초대")
+        return invitation, project, joined
+
+    async def preview_invitation(self, token: str, member_id: UUID) -> InvitationPreview:
+        invitation, project, joined = await self._recipient(token, member_id, preview=True)
+        inviter = await self.member_repository.get_by_id(invitation.inviter_id) if invitation.inviter_id else None
+        return InvitationPreview(
+            project_id=project.id, project_name=project.name, is_member=joined,
+            inviter_name=inviter.username if inviter else None, expires_at=invitation.expires_at,
+        )
+
+    async def answer_invitation(self, token: str, member_id: UUID, *, accept: bool) -> ProjectInvitation:
+        invitation, project, joined = await self._recipient(token, member_id)
+        if accept and not joined:
+            self.session.add(ProjectMember(project_id=project.id, member_id=member_id))
+        invitation.status = InvitationStatus.ACCEPTED if accept else InvitationStatus.DECLINED
+        await self.repository.cancel_pending(project.id, member_id, except_id=invitation.id)
+        notify = NotificationEvents.project_member_joined if accept else NotificationEvents.project_invitation_declined
+        notify(self.session, project_id=project.id, project_name=project.name, recipient_ids=[project.leader_id])
         await self.session.commit()
         await self.session.refresh(invitation)
         return invitation
@@ -301,6 +342,7 @@ class ProjectService:
             raise AppError.bad_request("리더는 자신을 퇴출할 수 없습니다.")
         
         await self.repository.delete_member(project_id, member_id)
+        await self.repository.cancel_pending(project_id, member_id)
 
         NotificationEvents.project_member_removed(
             self.session,
@@ -316,8 +358,8 @@ class ProjectService:
         리더인 경우, 다른 팀원이 없으면 프로젝트를 삭제하며 탈퇴가 가능합니다.
         팀원이 남아있으면 리더는 탈퇴할 수 없습니다.
         """
-        project = await self.get(project_id)
-        
+        project = await self.locked_project(project_id)
+
         if member_id == project.leader_id:
             member_count = await self.repository.get_member_count(project_id)
             if member_count >= 1:
@@ -327,6 +369,7 @@ class ProjectService:
             await self.repository.soft_delete(project)
         else:
             await self.repository.delete_member(project_id, member_id)
+            await self.repository.cancel_pending(project_id, member_id)
             
         await self.session.commit()
 

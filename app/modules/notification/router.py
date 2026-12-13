@@ -1,7 +1,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Path, Query
+from fastapi import APIRouter, Path, Query, Response
 from starlette.websockets import WebSocket, WebSocketDisconnect
 
 from app.modules.member.dependencies import CurrentMemberDep, MemberServiceDep, get_current_member
@@ -23,10 +23,12 @@ router = APIRouter(prefix="/notifications", tags=["Notification"])
 async def list_my_notifications(
         current_member: CurrentMemberDep,
         service: NotificationServiceDep,
+        response: Response,
         page: Annotated[int, Query(ge=1, description="페이지 번호")] = 1,
         size: Annotated[int, Query(ge=1, le=100, description="페이지 크기")] = 50,
         unread_only: Annotated[bool, Query(description="안 읽은 알림만 조회")] = False,
 ):
+    response.headers["Cache-Control"] = "private, no-store"
     result = await service.list_by_member(
         current_member.id,
         page=page,
@@ -37,7 +39,8 @@ async def list_my_notifications(
         code="NOTIFICATION_LIST_FETCHED",
         message="알림 목록 조회 성공",
         data=PageOut[NotificationOut](
-            items=[NotificationOut.from_recipient(r) for r in result["items"]],
+            items=[NotificationOut.from_recipient(r, result["invites"].get(r.notification_id))
+                   for r in result["items"]],
             page=result["page"],
             size=result["size"],
             total=result["total"],

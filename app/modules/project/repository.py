@@ -1,14 +1,16 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
+from app.modules.favorite.models import Favorite
 from app.modules.member.models import Member
 from app.modules.project.models import Project, ProjectInvitation
 from app.modules.project.models import ProjectMember
-from app.shared.enums import InvitationStatus
+from app.modules.work.models import Work
+from app.shared.enums import InvitationStatus, WorkState
 
 
 class ProjectRepository:
@@ -21,6 +23,28 @@ class ProjectRepository:
             query = query.where(Project.is_deleted == False)
         result = await self.session.execute(query)
         return result.scalar()
+
+    async def lock(self, project_id: UUID) -> Project | None:
+        # Serialize role changes, membership, invitations, pins and deletion per project.
+        return await self.session.scalar(select(Project).where(Project.id == project_id)
+                                         .with_for_update().execution_options(populate_existing=True))
+
+    async def next_deadlines(self, project_ids: list[UUID]) -> dict[UUID, datetime]:
+        if not project_ids:
+            return {}
+        stmt = select(Work.project_id, func.min(Work.end_date)).where(
+            Work.project_id.in_(project_ids), Work.is_deleted == False, Work.state != WorkState.DONE,
+        ).group_by(Work.project_id)
+        return dict((await self.session.execute(stmt)).all())
+
+    async def member_flags(self, project_ids: list[UUID], member_id: UUID):
+        membership = select(ProjectMember.project_id).where(
+            ProjectMember.member_id == member_id, ProjectMember.project_id.in_(project_ids),
+        )
+        pins = select(Favorite.project_id).where(
+            Favorite.member_id == member_id, Favorite.project_id.in_(project_ids), Favorite.is_deleted == False,
+        )
+        return set(await self.session.scalars(membership)), set(await self.session.scalars(pins))
 
     async def list(
             self,
@@ -141,17 +165,37 @@ class ProjectRepository:
         await self.session.flush()
         return invitation
 
-    async def get_invitation_by_token(self, token: str) -> ProjectInvitation | None:
-        stmt = select(ProjectInvitation).where(ProjectInvitation.token == token)
-        result = await self.session.execute(stmt)
-        return result.scalar()
+    async def cancel_pending(self, project_id: UUID, member_id: UUID | None = None, *, except_id: UUID | None = None):
+        stmt = update(ProjectInvitation).where(ProjectInvitation.project_id == project_id,
+                                               ProjectInvitation.status == InvitationStatus.PENDING)
+        if member_id is not None:
+            stmt = stmt.where(ProjectInvitation.member_id == member_id)
+        if except_id is not None:
+            stmt = stmt.where(ProjectInvitation.id != except_id)
+        await self.session.execute(stmt.values(status=InvitationStatus.CANCELLED))
 
-    async def get_invitations_by_project(self, project_id: UUID) -> "list[ProjectInvitation]":
+    async def recipient_invitation(self, token: str, member_id: UUID) -> ProjectInvitation | None:
         stmt = select(ProjectInvitation).where(
-            ProjectInvitation.project_id == project_id,
-            ProjectInvitation.status == InvitationStatus.PENDING
-        )
-        return (await self.session.scalars(stmt)).all()
+            ProjectInvitation.member_id == member_id, ProjectInvitation.is_deleted == False,
+            ProjectInvitation.token == token,
+        ).execution_options(populate_existing=True)
+        return await self.session.scalar(stmt)
+
+    async def invitation_history(self, project_id: UUID, member_id: UUID | None = None):
+        stmt = (select(ProjectInvitation, Member.email, Member.username)
+                .join(Member, Member.id == ProjectInvitation.member_id)
+                .where(ProjectInvitation.project_id == project_id, ProjectInvitation.is_deleted == False,
+                       Member.is_deleted == False)
+                .order_by(func.coalesce(ProjectInvitation.sent_at, ProjectInvitation.created_at).desc()))
+        if member_id:
+            stmt = stmt.where(ProjectInvitation.member_id == member_id)
+        return (await self.session.execute(stmt)).all()
+
+    async def invitation(self, project_id: UUID, invitation_id: UUID) -> ProjectInvitation | None:
+        return await self.session.scalar(select(ProjectInvitation).where(
+            ProjectInvitation.id == invitation_id, ProjectInvitation.project_id == project_id,
+            ProjectInvitation.is_deleted == False,
+        ))
 
     async def get_member_count(self, project_id: UUID) -> int:
 
@@ -188,6 +232,10 @@ class ProjectRepository:
         now = datetime.now(timezone.utc)
         project.is_deleted = True
         project.deleted_at = now
+        await self.session.execute(update(ProjectInvitation).where(
+            ProjectInvitation.project_id == project.id,
+            ProjectInvitation.status == InvitationStatus.PENDING,
+        ).values(status=InvitationStatus.CANCELLED))
 
         # 프로젝트와 연관된 모든 관계(Relationship)를 찾아서 자동으로 소프트 삭제 처리
         mapper = inspect(Project)

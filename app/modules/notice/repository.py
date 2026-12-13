@@ -12,10 +12,12 @@ class NoticeRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
 
-    async def get_by_id(self, notice_id: UUID, *, include_deleted: bool = False) -> Notice | None:
+    async def get_by_id(self, notice_id: UUID, *, include_deleted: bool = False, lock: bool = False) -> Notice | None:
         query = select(Notice).where(Notice.id == notice_id)
         if not include_deleted:
             query = query.where(Notice.is_deleted == False)
+        if lock:
+            query = query.with_for_update().execution_options(populate_existing=True)
         return await self.session.scalar(query)
 
     async def list(
@@ -43,7 +45,7 @@ class NoticeRepository:
         if not include_deleted:
             stmt = stmt.where(Notice.is_deleted == False)
 
-        stmt = stmt.order_by(Notice.created_at.desc()).offset(offset).limit(limit)
+        stmt = stmt.order_by(Notice.created_at.desc(), Notice.id.desc()).offset(offset).limit(limit)
         return (await self.session.scalars(stmt)).all()
 
     async def count(

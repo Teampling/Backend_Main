@@ -1,6 +1,5 @@
 from uuid import UUID
 
-from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
@@ -20,49 +19,16 @@ class FavoriteService:
         self.repository = repository
         self.project_service = project_service
 
-    async def create(self, project_id: UUID, member_id: UUID) -> Favorite:
-        project = await self.project_service.get(project_id, include_deleted=False)
-        if not project:
-            raise AppError.not_found(f"Project[{project_id}]")
-
-        exists = await self.repository.get_by_project_member(project_id, member_id)
-        if exists:
-            raise AppError.bad_request("이미 즐겨찾기한 프로젝트입니다.")
-
-        favorite = Favorite(
-            project_id=project_id,
-            member_id=member_id,
-        )
-
-        try:
-            created = await self.repository.create_favorite(favorite)
-            await self.session.commit()
-            await self.session.refresh(created)
-            return created
-
-        except IntegrityError:
-            await self.session.rollback()
-            raise AppError.bad_request("즐겨찾기 추가 중 무결성 오류가 발생했습니다.")
-
-    async def delete(self, project_id: UUID, member_id: UUID) -> None:
-        favorite = await self.repository.get_by_project_member(project_id, member_id)
-        if not favorite:
-            raise AppError.not_found("해당 프로젝트를 즐겨찾기 한 이력")
-
-        try:
-            await self.repository.delete_favorite(favorite)
-            await self.session.commit()
-
-        except Exception:
-            await self.session.rollback()
-            raise
-
-    async def favorite(self, project_id: UUID, member_id: UUID) -> bool:
-        favorite = await self.repository.get_by_project_member(project_id, member_id)
-
-        if favorite:
-            await self.delete(project_id, member_id)
-            return False
-
-        await self.create(project_id, member_id)
-        return True
+    async def favorite(self, project_id: UUID, member_id: UUID, desired: bool | None = None) -> bool:
+        await self.project_service.locked_project(project_id)
+        if not await self.project_service.is_member(project_id, member_id):
+            raise AppError.forbidden("프로젝트 팀원만 고정할 수 있습니다.")
+        current = await self.repository.get_by_project_member(project_id, member_id)
+        # The legacy POST toggles; PUT explicitly sets a retry-safe value.
+        enabled = current is None if desired is None else desired
+        if enabled and not current:
+            await self.repository.create_favorite(Favorite(project_id=project_id, member_id=member_id))
+        elif not enabled and current:
+            await self.repository.clear(project_id, member_id)
+        await self.session.commit()
+        return enabled
