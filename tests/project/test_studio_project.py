@@ -1,4 +1,5 @@
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -14,13 +15,17 @@ from sqlmodel import select
 from app.core.database import get_session
 from app.modules.member.dependencies import get_current_member, get_optional_current_member
 from app.modules.member.models import Member
+from app.modules.notification import consumer
+from app.modules.notification.models import Notification, OutboxEvent
+from app.modules.notification.repository import NotificationRepository
+from app.modules.notification.router import router as notification_router
 from app.modules.notice.models import Notice  # noqa: F401 - SQLModel relationships
 from app.modules.project.models import ProjectInvitation, ProjectMember
 from app.modules.project.router import router
 from app.modules.resource.models import Resource  # noqa: F401
 from app.modules.favorite.models import Favorite  # noqa: F401
 from app.modules.work.models import Work
-from app.shared.enums import InvitationStatus, WorkState
+from app.shared.enums import InvitationStatus, NotificationEventType, NotificationTargetType, WorkState
 
 pytestmark = pytest.mark.asyncio
 
@@ -29,6 +34,7 @@ pytestmark = pytest.mark.asyncio
 async def team(engine, session, monkeypatch):
     app = FastAPI()
     app.include_router(router)
+    app.include_router(notification_router)
     leader, peer, outsider = [Member(username=name, email=f"{uuid4()}@example.com")
                               for name in ("Team lead", "Guest", "Other")]
     session.add_all([leader, peer, outsider])
@@ -87,6 +93,141 @@ async def invite(team, session):
     assert response.status_code == 200, response.text
     assert "token" not in response.json()["data"]
     return await session.get(ProjectInvitation, UUID(response.json()["data"]["id"]))
+
+
+async def test_resend_keeps_old_invitation_snapshots_unavailable(team, session, engine, monkeypatch):
+    monkeypatch.setattr(consumer, "AsyncSessionDocker", async_sessionmaker(engine))
+    monkeypatch.setattr(consumer.redis_client, "xack", AsyncMock())
+    publish = AsyncMock()
+    monkeypatch.setattr(consumer.notification_manager, "publish", publish)
+    monkeypatch.setattr("app.modules.project.service.RESEND_INTERVAL", timedelta(0))
+
+    invitation = await invite(team, session)
+    original_time, original_token = invitation.sent_at, invitation.token
+    events = select(OutboxEvent.payload).where(
+        OutboxEvent.payload["project_id"].astext == str(team.id)
+    )
+    original = await session.scalar(events)
+
+    async def deliver(payload):
+        await consumer._handle_message(uuid4().hex, {"data": json.dumps(payload)})
+        member_id, message = publish.await_args.args
+        assert member_id == team.peer.id
+        assert message["target_type"] == NotificationTargetType.PROJECT
+        assert message["target_id"] == str(team.id)
+        assert "invitation_token" not in message
+        return message["notification_id"]
+
+    async def list_items():
+        team.actor = team.peer
+        response = await team.client.get("/notifications")
+        assert response.status_code == 200, response.text
+        items = response.json()["data"]["items"]
+        assert all(item["target_type"] == NotificationTargetType.PROJECT
+                   and item["target_id"] == str(team.id) for item in items)
+        return {item["notification_id"]: item for item in items}
+
+    first = await deliver(original)
+    unstamped = {key: value for key, value in original.items() if key != "invitation_sent_at"}
+    legacy_payload = {**unstamped, "target_type": NotificationTargetType.PROJECT, "target_id": str(team.id)}
+    legacy = await deliver(legacy_payload)
+    assert (await list_items())[first]["invitation_token"] == original_token
+    assert (await list_items())[legacy]["invitation_token"] == original_token
+
+    team.actor = team.leader
+    response = await team.client.post(f"{team.path}/invitations/{invitation.id}/resend")
+    assert response.status_code == 200, response.text
+    await session.refresh(invitation)
+    assert invitation.sent_at > original_time and invitation.token != original_token
+    latest = await session.scalar(events.order_by(OutboxEvent.created_at.desc()))
+    assert original["invitation_sent_at"] == original_time.isoformat()
+    assert latest["invitation_sent_at"] == invitation.sent_at.isoformat()
+    assert original["target_id"] == latest["target_id"] == str(invitation.id)
+
+    newest = await deliver(latest)
+    delayed = await deliver(original)
+    delayed_legacy = await deliver(legacy_payload)
+    delayed_unstamped = await deliver(unstamped)
+    items = await list_items()
+    for key in (first, delayed, legacy, delayed_legacy, delayed_unstamped):
+        assert items[key]["invitation_status"] == "unavailable"
+        assert items[key]["invitation_token"] is None
+    assert items[newest]["invitation_status"] == "pending"
+    assert items[newest]["invitation_token"] == invitation.token
+    assert datetime.fromisoformat(items[delayed]["created_at"]) == original_time
+    assert datetime.fromisoformat(items[newest]["created_at"]) == invitation.sent_at
+
+
+@pytest.mark.parametrize("status", ["accepted", "declined", "expired", "cancelled", "unavailable"])
+async def test_invitation_notification_state_is_recipient_scoped(team, session, status):
+    invitation = await invite(team, session)
+    event = await session.scalar(select(OutboxEvent).where(
+        OutboxEvent.payload["project_id"].astext == str(team.id)))
+    assert event.payload["target_id"] == str(invitation.id)
+    assert event.payload["project_id"] == str(team.id)
+
+    repo = NotificationRepository(session)
+    exact = await repo.create(
+        event_type=NotificationEventType.PROJECT_INVITED, title="Studio", detail=None,
+        target_type=NotificationTargetType.INVITATION, target_id=invitation.id,
+        project_id=team.id, recipient_ids=[team.peer.id, team.outsider.id],
+        created_at=invitation.sent_at,
+    )
+    legacy = await repo.create(
+        event_type=NotificationEventType.PROJECT_INVITED, title="Studio", detail=None,
+        target_type=NotificationTargetType.PROJECT, target_id=team.id,
+        project_id=team.id, recipient_ids=[team.peer.id],
+    )
+    ids = {str(exact.id), str(legacy.id)}
+    await session.commit()
+
+    async def list_items():
+        result = await team.client.get("/notifications")
+        assert result.status_code == 200, result.text
+        return result.json()["data"]["items"]
+
+    team.actor = team.outsider
+    outsider, = await list_items()
+    assert outsider["invitation_status"] == "unavailable"
+    assert outsider["invitation_token"] is None
+
+    team.actor = team.peer
+    pending = await list_items()
+    assert {item["notification_id"] for item in pending} == ids
+    assert all(item["invitation_status"] == "pending" and item["invitation_token"] == invitation.token
+               and item["project_id"] == str(team.id) for item in pending)
+
+    if status == "expired":
+        invitation.expires_at = datetime.now(timezone.utc) - timedelta(seconds=1)
+    elif status == "unavailable":
+        invitation.is_deleted = True
+    else:
+        invitation.status = InvitationStatus(status)
+    later = ProjectInvitation(project_id=team.id, member_id=team.peer.id, token=uuid4().hex,
+                              sent_at=datetime.now(timezone.utc),
+                              expires_at=datetime.now(timezone.utc) + timedelta(days=1))
+    session.add(later)
+    await session.commit()
+    async def deliver(target_type, target_id, created_at=None):
+        return await repo.create(
+            event_type=NotificationEventType.PROJECT_INVITED, title="Studio", detail=None,
+            target_type=target_type, target_id=target_id, project_id=team.id, recipient_ids=[team.peer.id],
+            created_at=created_at,
+        )
+
+    newest = await deliver(NotificationTargetType.INVITATION, later.id, later.sent_at)
+    delayed = await deliver(NotificationTargetType.INVITATION, invitation.id, invitation.sent_at)
+    ambiguous = await deliver(NotificationTargetType.PROJECT, team.id)
+    await session.commit()
+
+    items = {item["notification_id"]: item for item in await list_items()}
+    for key in ids | {str(delayed.id)}:
+        assert items[key]["invitation_status"] == status
+        assert items[key]["invitation_token"] is None
+    assert items[str(newest.id)]["invitation_status"] == "pending"
+    assert items[str(newest.id)]["invitation_token"] == later.token
+    assert items[str(ambiguous.id)]["invitation_status"] == "unavailable"
+    assert items[str(ambiguous.id)]["invitation_token"] is None
 
 
 async def test_preview_is_recipient_only_even_after_transfer(team, session):

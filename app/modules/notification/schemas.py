@@ -1,10 +1,21 @@
+from dataclasses import dataclass
 from datetime import datetime
+from typing import Literal
 from uuid import UUID
 
 from sqlmodel import SQLModel, Field
 
 from app.modules.notification.models import NotificationRecipient
-from app.shared.enums import NotificationEventType
+from app.shared.enums import InvitationStatus, NotificationEventType
+
+
+InvitationNotificationStatus = InvitationStatus | Literal["unavailable"]
+
+
+@dataclass(frozen=True)
+class InvitationNotification:
+    status: InvitationNotificationStatus
+    token: str | None = None
 
 
 class UnreadCountOut(SQLModel):
@@ -21,6 +32,7 @@ class UnreadCountOut(SQLModel):
 
 class NotificationOut(SQLModel):
     invitation_token: str | None = None
+    invitation_status: InvitationNotificationStatus | None = None
     notification_id: UUID = Field(description="알림 고유키")
     event_type: NotificationEventType = Field(description="알림 유형")
     title: str = Field(description="알림 제목")
@@ -49,16 +61,20 @@ class NotificationOut(SQLModel):
     }
 
     @classmethod
-    def from_recipient(cls, recipient: NotificationRecipient, invitation_token: str | None = None) -> "NotificationOut":
+    def from_recipient(
+        cls, recipient: NotificationRecipient, invitation: InvitationNotification | None = None,
+    ) -> "NotificationOut":
         notification = recipient.notification
+        target_type, target_id = notification.public_target()
         return cls(
             notification_id=notification.id,
-            invitation_token=invitation_token,
+            invitation_token=invitation.token if invitation else None,
+            invitation_status=invitation.status if invitation else None,
             event_type=notification.event_type,
             title=notification.title,
             detail=notification.detail,
-            target_type=notification.target_type,
-            target_id=notification.target_id,
+            target_type=target_type,
+            target_id=target_id,
             project_id=notification.project_id,
             is_read=recipient.read_at is not None,
             read_at=recipient.read_at,

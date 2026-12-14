@@ -59,7 +59,7 @@ class NoticeService:
             "size": size,
         }
 
-    async def create(self, data: NoticeCreateIn) -> Notice:
+    async def create(self, data: NoticeCreateIn, *, actor_id: UUID) -> Notice:
         notice = Notice(
             project_id=data.project_id,
             title=data.title,
@@ -76,7 +76,7 @@ class NoticeService:
                 project_id=saved.project_id,
                 title=saved.title,
                 detail=saved.detail,
-                recipient_ids=recipient_ids,
+                recipient_ids=[member_id for member_id in recipient_ids if member_id != actor_id],
             )
             await self.session.commit()
             await self.session.refresh(saved)
@@ -85,7 +85,7 @@ class NoticeService:
             await self.session.rollback()
             raise
 
-    async def update(self, target_notice_id: UUID, data: NoticeUpdateIn) -> Notice:
+    async def update(self, target_notice_id: UUID, data: NoticeUpdateIn, *, actor_id: UUID) -> Notice:
         notice = await self.get(target_notice_id, lock=True)
         changed = {k: v for k, v in data.model_dump(exclude_none=True).items() if getattr(notice, k) != v}
         if not changed:
@@ -107,7 +107,7 @@ class NoticeService:
                     project_id=notice.project_id,
                     title=notice.title,
                     detail=notice.detail,
-                    recipient_ids=recipient_ids,
+                    recipient_ids=[member_id for member_id in recipient_ids if member_id != actor_id],
                 )
             await self.session.commit()
             await self.session.refresh(updated)

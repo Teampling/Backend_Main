@@ -34,8 +34,13 @@ async def test_notice_receipt_per_member_and_targeted_reminder(team, session):
     team.user = team.leader
     assert not (await api.get(item)).json()["data"]["acknowledged"]
     assert (await api.post(item + "/remind")).json()["data"] == {"count": 1}
-    payloads = (await session.scalars(select(OutboxEvent.payload))).all()
-    assert [str(team.other.id)] in [p["recipient_ids"] for p in payloads if p["target_id"] == notice["id"]]
+    assert (await api.patch(item, json={"detail": "Tomorrow"})).is_success
+    payloads = (await session.scalars(select(OutboxEvent.payload).where(
+        OutboxEvent.payload["target_id"].astext == notice["id"]
+    ).order_by(OutboxEvent.created_at))).all()
+    assert [p["event_type"] for p in payloads] == ["notice_created", "notice_updated", "notice_updated"]
+    others = {str(team.reader.id), str(team.other.id)}
+    assert [set(p["recipient_ids"]) for p in payloads] == [others, {str(team.other.id)}, others]
 
 
 @pytest.mark.asyncio

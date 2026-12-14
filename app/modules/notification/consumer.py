@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+from datetime import datetime
 from uuid import UUID
 
 import redis
@@ -28,24 +29,33 @@ async def _handle_message(message_id: str, fields: dict):
         await redis_client.xack(NOTIFICATION_STREAM_NAME, NOTIFICATION_GROUP_NAME, message_id)
         return
 
+    event_type = NotificationEventType(payload["event_type"])
+    target_type = NotificationTargetType(payload["target_type"])
+    sent_at = payload.get("invitation_sent_at")
+    created_at = None
+    if event_type == NotificationEventType.PROJECT_INVITED and target_type == NotificationTargetType.INVITATION and sent_at:
+        created_at = datetime.fromisoformat(sent_at)
+
     async with AsyncSessionDocker() as session:
         notification = await NotificationRepository(session).create(
-            event_type=NotificationEventType(payload["event_type"]),
+            event_type=event_type,
             title=payload["title"],
             detail=payload["detail"],
-            target_type=NotificationTargetType(payload["target_type"]),
+            target_type=target_type,
             target_id=UUID(payload["target_id"]) if payload["target_id"] else None,
             project_id=UUID(payload["project_id"]) if payload.get("project_id") else None,
             recipient_ids=recipient_ids,
+            created_at=created_at,
         )
 
+        public_target_type, public_target_id = notification.public_target()
         realtime_payload = {
             "notification_id": str(notification.id),
             "event_type": notification.event_type,
             "title": notification.title,
             "detail": notification.detail,
-            "target_type": notification.target_type,
-            "target_id": str(notification.target_id) if notification.target_id else None,
+            "target_type": public_target_type,
+            "target_id": str(public_target_id) if public_target_id else None,
             "project_id": str(notification.project_id) if notification.project_id else None,
             "created_at": notification.created_at.isoformat(),
         }

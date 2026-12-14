@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.modules.member.repository import MemberRepository
-from app.modules.project.models import Project, ProjectInvitation, ProjectMember
+from app.modules.project.models import Project, ProjectInvitation, ProjectMember, invitation_status
 from app.modules.project.repository import ProjectRepository
 from app.modules.project.schemas import InvitationPreview, InvitationRecord, ProjectCreateIn, ProjectOut, ProjectUpdateIn
 from app.modules.notification.events import NotificationEvents
@@ -18,12 +18,6 @@ from app.shared.utils.email import send_email
 
 
 RESEND_INTERVAL = timedelta(minutes=1)
-
-
-def invitation_status(invitation: ProjectInvitation, now: datetime) -> InvitationStatus:
-    if invitation.status == InvitationStatus.PENDING and invitation.expires_at <= now:
-        return InvitationStatus.EXPIRED
-    return invitation.status
 
 
 class ProjectService:
@@ -285,7 +279,8 @@ class ProjectService:
         subject = f"[Teampling] {project.name} 프로젝트 초대"
         body = f"{project.name} 프로젝트에 초대되었습니다. 7일 안에 초대를 확인하세요.\n{invite_url}"
         NotificationEvents.project_invited(
-            self.session, project_id=project_id, project_name=project.name, recipient_ids=[member_id],
+            self.session, invitation_id=invitation.id, project_id=project_id,
+            sent_at=invitation.sent_at, project_name=project.name, recipient_ids=[member_id],
         )
         await self.session.commit()
         await send_email(subject, recipient, body)

@@ -59,8 +59,17 @@ class NotificationEvents:
 
     # ---------- 프로젝트 ----------
     @staticmethod
-    def project_invited(session, *, project_id, project_name, recipient_ids):
-        NotificationEvents._project_event(session, event_type=NotificationEventType.PROJECT_INVITED, project_id=project_id, project_name=project_name, recipient_ids=recipient_ids)
+    def project_invited(session, *, invitation_id, sent_at, project_id, project_name, recipient_ids):
+        OutboxEventRepository(session).enqueue(
+            event_type=NotificationEventType.PROJECT_INVITED,
+            title=project_name,
+            detail=None,
+            target_type=NotificationTargetType.INVITATION,
+            target_id=invitation_id,
+            project_id=project_id,
+            recipient_ids=recipient_ids,
+            invitation_sent_at=sent_at,
+        )
 
     @staticmethod
     def project_member_joined(session, *, project_id, project_name, recipient_ids):
