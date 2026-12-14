@@ -12,6 +12,25 @@ from app.modules.project.models import Project, ProjectInvitation, ProjectMember
 from app.shared.enums import InvitationStatus, NotificationEventType, NotificationTargetType
 
 
+def invitation_for_notification(
+    invite: ProjectInvitation, *, now: datetime, notified_at: datetime,
+    legacy: bool, project_deleted: bool, is_member: bool,
+) -> InvitationNotification:
+    unavailable = InvitationNotification("unavailable")
+    if invite.is_deleted or (legacy and (invite.sent_at or invite.created_at) > notified_at):
+        return unavailable
+
+    status = invitation_status(invite, now)
+    if status != InvitationStatus.PENDING:
+        return InvitationNotification(status)
+    if project_deleted or is_member:
+        return unavailable
+    # Legacy notifications lack a send snapshot; a later update may have rotated the token.
+    if legacy and invite.sent_at is not None and invite.updated_at != invite.created_at:
+        return unavailable
+    return InvitationNotification(status, invite.token)
+
+
 class NotificationRepository:
     def __init__(self, session: AsyncSession):
         self.session = session
@@ -116,17 +135,10 @@ class NotificationRepository:
                 states[key] = unavailable
                 continue
             matched.add(key)
-            if invite.is_deleted or (is_legacy and (invite.sent_at or invite.created_at) > created_at):
-                continue
-            status = invitation_status(invite, now)
-            if status != InvitationStatus.PENDING:
-                states[key] = InvitationNotification(status)
-            elif not project_deleted and not is_member:
-                # A delayed project-target event has no send snapshot. A pending
-                # invitation updated after its initial insert may carry a rotated token.
-                if is_legacy and invite.sent_at is not None and invite.updated_at != invite.created_at:
-                    continue
-                states[key] = InvitationNotification(status, invite.token)
+            states[key] = invitation_for_notification(
+                invite, now=now, notified_at=created_at, legacy=is_legacy,
+                project_deleted=project_deleted, is_member=is_member,
+            )
         return states
 
     async def count_by_member(

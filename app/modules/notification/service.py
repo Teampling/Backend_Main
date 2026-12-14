@@ -28,10 +28,10 @@ class NotificationService:
             limit=size,
             unread_only=unread_only,
         )
-        total = await self.repository.count_by_member(
-            member_id,
-            unread_only=unread_only,
-        )
+        if offset == 0 and len(items) < size:
+            total = len(items)
+        else:
+            total = await self.repository.count_by_member(member_id, unread_only=unread_only)
         return {
             "items": items,
             "invites": await self.repository.invitation_states(member_id, items),

@@ -433,3 +433,9 @@ async def test_additive_upgrade_preserves_legacy_rows(session):
         assert sql("SELECT token, inviter_id, sent_at FROM project_invitations").one() == ("legacy", None, None)
 
     await (await session.connection()).run_sync(upgrade)
+
+async def test_solo_leave_never_implies_project_deletion(team):
+    response = await team.client.delete(team.path + "/leave")
+    assert response.status_code == 409
+    assert (await team.client.get(team.path)).status_code == 200
+    assert (await team.client.delete(team.path)).status_code == 200

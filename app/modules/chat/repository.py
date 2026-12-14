@@ -1,4 +1,4 @@
-from sqlalchemy import or_, tuple_
+from sqlalchemy import and_, or_, tuple_
 from sqlalchemy.orm import selectinload
 from uuid import UUID
 from datetime import datetime, timezone
@@ -212,23 +212,28 @@ class ChatRepository:
             .values(last_read_message_id = message_id)
         )
 
-    async def get_unread_count(self, room_id: UUID, member_id: UUID) -> int:
-        result = await self.session.execute(
-            select(ChatRoomMember.last_read_message_id)
+    async def get_unread_counts(self, room_ids: list[UUID], member_id: UUID) -> dict[UUID, int]:
+        if not room_ids:
+            return {}
+
+        messages = ChatMessage.__table__
+        membership = ChatRoomMember.__table__
+        cursor = messages.alias("read_cursor")
+        stmt = (
+            select(messages.c.chat_room_id, func.count())
+            .select_from(messages)
+            .outerjoin(membership, and_(
+                membership.c.chat_room_id == messages.c.chat_room_id,
+                membership.c.member_id == member_id,
+            ))
+            .outerjoin(cursor, cursor.c.id == membership.c.last_read_message_id)
             .where(
-                ChatRoomMember.chat_room_id == room_id,
-                ChatRoomMember.member_id == member_id,
+                messages.c.chat_room_id.in_(room_ids),
+                messages.c.is_deleted.is_(False),
+                # Legacy cursors use a strict timestamp boundary, even for deleted markers.
+                or_(membership.c.last_read_message_id.is_(None), messages.c.created_at > cursor.c.created_at),
             )
+            .group_by(messages.c.chat_room_id)
         )
-        last_read_message_id = result.scalar_one_or_none()
-
-        count_query = select(func.count()).where(
-            ChatMessage.chat_room_id == room_id,
-            ChatMessage.is_deleted == False,
-        )
-        if last_read_message_id is not None:
-            sub_query = select(ChatMessage.created_at).where(ChatMessage.id == last_read_message_id).scalar_subquery()
-            count_query = count_query.where(ChatMessage.created_at > sub_query)
-
-        result = await self.session.execute(count_query)
-        return result.scalar_one()
+        result = await self.session.execute(stmt)
+        return {room_id: count for room_id, count in result}

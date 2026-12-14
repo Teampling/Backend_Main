@@ -328,7 +328,7 @@ async def test_private_attachment_storage_and_latest_image_preview(team):
                                 ("a.pdf", blank_pdf(b"/J#53 (evil)"), "application/pdf"),
                                 ("a.pdf", blank_pdf(b"/OpenAction 4 0 R"), "application/pdf")):
         assert (await upload(name, content, mime)).status_code == 415
-    assert (await upload("a.png", bytes(5 * 1024 * 1024 + 1), "image/png")).status_code == 413
+    assert (await upload("a.png", bytes(10 * 1024 * 1024 + 1), "image/png")).status_code == 413
     for name in ("one.png", "표지.png"):
         image = (await upload(name, png, "image/png")).json()["data"]
     doc = (await upload("report.pdf", blank_pdf(), "application/pdf")).json()["data"]

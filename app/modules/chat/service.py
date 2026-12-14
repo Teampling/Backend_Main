@@ -250,15 +250,16 @@ class ChatService:
 
         rooms = await self.repository.get_rooms_by_project(project_id, member_id)
         participants = set(await ProjectRepository(self.session).get_member_ids(project_id, include_leader=True))
-        last_messages = await self.repository.get_last_messages([room.id for room in rooms])
+        room_ids = [room.id for room in rooms]
+        last_messages = await self.repository.get_last_messages(room_ids)
+        unread_counts = await self.repository.get_unread_counts(room_ids, member_id)
 
         result = []
         for room in rooms:
-            count = await self.repository.get_unread_count(room.id, member_id)
             room_data = ChatRoomOut.model_validate(room)
             room_data.project_wide = (room.type == ChatRoomType.GROUP and member_id in participants
                                       and participants <= {member.id for member in room.members})
-            room_data.unread_count = count
+            room_data.unread_count = unread_counts.get(room.id, 0)
             last = last_messages.get(room.id)
             room_data.last_message = ChatMessageOut.model_validate(last) if last else None
             result.append(room_data)

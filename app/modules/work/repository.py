@@ -2,7 +2,8 @@ from datetime import datetime, time, timezone
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import delete, func, or_
+from sqlalchemy import and_, delete, func, or_, true, tuple_
+from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -10,7 +11,8 @@ from app.core.exceptions import AppError
 from app.modules.chat.models import ChatRoom, ChatMessage, ChatRoomMember
 from app.modules.member.models import Member
 from app.modules.project.models import Project, ProjectMember
-from app.modules.work.models import Work, WorkAssignee
+from app.modules.work.models import Work, WorkAssignee, WorkAttachment, WorkEvent
+from app.modules.work.schemas import WorkFileOut
 from app.shared.enums import ChatRoomType, WorkState
 
 
@@ -151,3 +153,68 @@ class WorkRepository:
         ))
         await self.session.delete(work)
         await self.session.flush()
+
+    async def files(self, project_id: UUID, page: int, size: int) -> list[WorkFileOut]:
+        attachment = aliased(WorkEvent)
+        request = aliased(WorkEvent)
+        decision = aliased(WorkEvent)
+        latest_request = (
+            select(request.id, request.attachment_id, request.version, request.reviewer_id, request.created_at)
+            .where(request.work_id == Work.id, request.kind == "request")
+            .order_by(request.created_at.desc(), request.id.desc())
+            .limit(1)
+            .correlate(Work)
+            .lateral()
+        )
+        bound_version = (
+            select(request.version)
+            .where(request.work_id == attachment.work_id, request.kind == "request",
+                   request.attachment_id == attachment.attachment_id)
+            .order_by(request.created_at.desc(), request.id.desc())
+            .limit(1)
+            .scalar_subquery()
+        )
+        # The workflow locks the work and accepts decisions only for the current request.
+        approved_request = (
+            select(decision.id)
+            .where(decision.work_id == Work.id, decision.kind == "approve",
+                   decision.reviewer_id == latest_request.c.reviewer_id,
+                   decision.version.is_not_distinct_from(latest_request.c.version),
+                   tuple_(decision.created_at, decision.id) >
+                   tuple_(latest_request.c.created_at, latest_request.c.id))
+            .correlate(Work, latest_request)
+            .exists()
+        )
+        files = (
+            select(
+                attachment.work_id, attachment.attachment_id, attachment.filename, attachment.content_type,
+                func.octet_length(WorkAttachment.data).label("size_bytes"), attachment.created_at,
+                func.coalesce(bound_version, attachment.version).label("version"),
+                func.coalesce(and_(Work.review_status == "approved",
+                                   latest_request.c.attachment_id == attachment.attachment_id,
+                                   approved_request), False).label("approved_binding"),
+                func.row_number().over(
+                    partition_by=attachment.work_id,
+                    order_by=(attachment.created_at.desc(), attachment.id.desc()),
+                ).label("file_rank"),
+                attachment.id.label("event_id"),
+            )
+            .select_from(Work)
+            .join(attachment, and_(attachment.work_id == Work.id, attachment.kind == "attachment"))
+            .join(WorkAttachment, and_(WorkAttachment.id == attachment.attachment_id,
+                                       WorkAttachment.work_id == Work.id))
+            .outerjoin(latest_request, true())
+            .where(Work.project_id == project_id, Work.is_deleted.is_(False))
+            .subquery()
+        )
+        latest = files.c.file_rank == 1
+        query = (
+            select(files.c.work_id, files.c.attachment_id, files.c.filename, files.c.content_type,
+                   files.c.size_bytes, files.c.version, files.c.created_at,
+                   and_(latest, files.c.approved_binding).label("approved"), latest.label("latest"))
+            .order_by(files.c.created_at.desc(), files.c.event_id.desc())
+            .offset((page - 1) * size)
+            .limit(size)
+        )
+        rows = (await self.session.execute(query)).mappings()
+        return [WorkFileOut.model_validate(row) for row in rows]
