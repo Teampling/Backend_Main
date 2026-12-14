@@ -6,7 +6,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy_utc import UtcDateTime
 from sqlmodel import Field, Relationship
 
-from app.shared.enums import NotificationEventType
+from app.shared.enums import NotificationEventType, NotificationTargetType
 from app.shared.models.base import BaseModel
 
 class Notification(BaseModel, table=True):
@@ -59,6 +59,11 @@ class Notification(BaseModel, table=True):
         nullable=True,
         description="알림이 속한 프로젝트 고유키"
     )
+
+    def public_target(self) -> tuple[int, UUID | None]:
+        if self.event_type == NotificationEventType.PROJECT_INVITED:
+            return NotificationTargetType.PROJECT.value, self.project_id
+        return self.target_type, self.target_id
 
 class NotificationRecipient(BaseModel, table=True):
     __tablename__ = "notification_recipients"

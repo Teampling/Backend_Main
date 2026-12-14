@@ -69,7 +69,7 @@ async def create_notice(
     if data.project_id != project.id:
         raise AppError.bad_request("경로의 프로젝트 ID와 요청 바디의 프로젝트 ID가 일치하지 않습니다.")
 
-    created = await service.create(data=data)
+    created = await service.create(data=data, actor_id=project.leader_id)
     return ApiResponse.success(
         code="NOTICE_CREATED",
         message="공지 생성 성공",
@@ -120,7 +120,8 @@ async def update_project_notice(
 
     updated = await service.update(
         target_notice_id=notice_id,
-        data=data
+        data=data,
+        actor_id=project.leader_id
     )
     return ApiResponse.success(
         code="NOTICE_UPDATED",

@@ -52,6 +52,13 @@ class ProjectInvitation(BaseModel, table=True):
         )
     )
 
+
+def invitation_status(invitation: ProjectInvitation, now: datetime) -> InvitationStatus:
+    if invitation.status == InvitationStatus.PENDING and invitation.expires_at <= now:
+        return InvitationStatus.EXPIRED
+    return invitation.status
+
+
 class Project(BaseModel, table=True):
     __tablename__ = "projects"
 

@@ -1,13 +1,14 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import func, update
+from sqlalchemy import and_, func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
 from app.modules.notification.models import OutboxEvent, Notification, NotificationRecipient
-from app.modules.project.models import Project, ProjectInvitation, ProjectMember
+from app.modules.notification.schemas import InvitationNotification
+from app.modules.project.models import Project, ProjectInvitation, ProjectMember, invitation_status
 from app.shared.enums import InvitationStatus, NotificationEventType, NotificationTargetType
 
 
@@ -25,6 +26,7 @@ class NotificationRepository:
             target_id: UUID | None,
             project_id: UUID | None,
             recipient_ids: list[UUID],
+            created_at: datetime | None = None,
     ) -> Notification:
         notification = Notification(
             event_type=event_type,
@@ -33,6 +35,7 @@ class NotificationRepository:
             target_type=int(target_type.value),
             target_id=target_id,
             project_id=project_id,
+            created_at=created_at,
         )
         self.session.add(notification)
         await self.session.flush()
@@ -69,22 +72,62 @@ class NotificationRepository:
         result = await self.session.execute(stmt)
         return list(result.scalars().all())
 
-    async def active_invites(self, member_id: UUID, items: list[NotificationRecipient]) -> dict[UUID, str]:
-        # Only resolve a token at read time, never in the shared outbox or socket event.
-        ids = [r.notification_id for r in items if r.notification.event_type == NotificationEventType.PROJECT_INVITED]
-        if not ids:
-            return {}
-        joined = select(ProjectMember.project_id).where(ProjectMember.member_id == member_id)
-        stmt = (select(Notification.id, ProjectInvitation.token)
-                .join(ProjectInvitation, ProjectInvitation.project_id == Notification.project_id)
-                .join(Project, Project.id == ProjectInvitation.project_id)
-                .where(Notification.id.in_(ids), ProjectInvitation.member_id == member_id,
-                       ProjectInvitation.is_deleted.is_(False), Project.is_deleted.is_(False),
-                       Project.leader_id != member_id, Project.id.not_in(joined),
-                       ProjectInvitation.status == InvitationStatus.PENDING,
-                       ProjectInvitation.expires_at > datetime.now(timezone.utc),
-                       func.coalesce(ProjectInvitation.sent_at, ProjectInvitation.created_at) <= Notification.created_at))
-        return {key: token for key, token in await self.session.execute(stmt)}
+    async def invitation_states(
+        self, member_id: UUID, items: list[NotificationRecipient],
+    ) -> dict[UUID, InvitationNotification]:
+        unavailable = InvitationNotification("unavailable")
+        states = {
+            row.notification_id: unavailable for row in items
+            if row.member_id == member_id and row.notification.event_type == NotificationEventType.PROJECT_INVITED
+        }
+        if not states:
+            return states
+
+        legacy = and_(
+            Notification.target_type == NotificationTargetType.PROJECT,
+            or_(Notification.target_id == Project.id, Notification.target_id.is_(None)),
+        )
+        joined = select(ProjectMember).where(
+            ProjectMember.project_id == Project.id, ProjectMember.member_id == member_id,
+        ).exists()
+        stmt = (
+            select(Notification.id, Notification.created_at, legacy.label("legacy"),
+                   ProjectInvitation, Project.is_deleted, (Project.leader_id == member_id) | joined)
+            .join(Project, Project.id == Notification.project_id)
+            .join(ProjectInvitation, and_(
+                ProjectInvitation.project_id == Project.id,
+                ProjectInvitation.member_id == member_id,
+                or_(
+                    and_(Notification.target_type == NotificationTargetType.INVITATION,
+                         Notification.target_id == ProjectInvitation.id,
+                         Notification.created_at == ProjectInvitation.sent_at),
+                    and_(legacy, ProjectInvitation.created_at <= Notification.created_at),
+                ),
+            ))
+            .where(Notification.id.in_(states))
+        )
+
+        now = datetime.now(timezone.utc)
+        matched = set()
+        for key, created_at, is_legacy, invite, project_deleted, is_member in await self.session.execute(stmt):
+            # A legacy row predating a newer invitation can still resolve to its original invite.
+            # If multiple invitations already existed, delivery time alone cannot distinguish them.
+            if key in matched:
+                states[key] = unavailable
+                continue
+            matched.add(key)
+            if invite.is_deleted or (is_legacy and (invite.sent_at or invite.created_at) > created_at):
+                continue
+            status = invitation_status(invite, now)
+            if status != InvitationStatus.PENDING:
+                states[key] = InvitationNotification(status)
+            elif not project_deleted and not is_member:
+                # A delayed project-target event has no send snapshot. A pending
+                # invitation updated after its initial insert may carry a rotated token.
+                if is_legacy and invite.sent_at is not None and invite.updated_at != invite.created_at:
+                    continue
+                states[key] = InvitationNotification(status, invite.token)
+        return states
 
     async def count_by_member(
             self,
@@ -147,6 +190,7 @@ class OutboxEventRepository:
             target_id: UUID | None,
             project_id: UUID | None,
             recipient_ids: list[UUID],
+            invitation_sent_at: datetime | None = None,
     ) -> OutboxEvent:
         event = OutboxEvent(
             event_type=event_type,
@@ -160,6 +204,8 @@ class OutboxEventRepository:
                 "recipient_ids": [str(member_id) for member_id in dict.fromkeys(recipient_ids)],
             },
         )
+        if invitation_sent_at is not None:
+            event.payload["invitation_sent_at"] = invitation_sent_at.isoformat()
         self.session.add(event)
         return event
 

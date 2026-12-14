@@ -401,7 +401,26 @@ async def test_status_notification_does_not_expose_work_to_departed_author(team,
     assert (await team.call("worker", "PATCH", json={"state": "doing"})).is_success
     notice = await session.scalar(select(OutboxEvent).where(
         OutboxEvent.payload["target_id"].astext == str(team.task.id)))
-    assert notice.payload["recipient_ids"] == [team.ids["worker"]]
+    assert notice is None
+
+
+async def test_assignment_and_status_notifications_exclude_the_actor(team, session):
+    author, worker, peer = (team.ids[role] for role in ("author", "worker", "peer"))
+    created = await team.call("author", "POST", path=team.base, json=new_work(
+        team, assignee_ids=[author, worker]))
+    assert created.status_code == 201, created.text
+    work_id = created.json()["data"]["id"]
+    path = f"{team.base}/{work_id}"
+    assert (await team.call("worker", "PATCH", path=path, json={"state": "doing"})).is_success
+    assert (await team.call("author", "PATCH", path=path, json={"assignee_ids": [worker]})).is_success
+    assigned = await team.call("author", "PATCH", path=path, json={"assignee_ids": [author, worker, peer]})
+    assert set(assigned.json()["data"]["assignee_ids"]) == {author, worker, peer}
+    payloads = (await session.scalars(select(OutboxEvent.payload).where(
+        OutboxEvent.payload["target_id"].astext == work_id
+    ).order_by(OutboxEvent.created_at))).all()
+    assert [(p["event_type"], p["recipient_ids"]) for p in payloads] == [
+        ("work_assigned", [worker]), ("work_status_changed", [author]), ("work_assigned", [peer]),
+    ]
 
 
 async def test_explicit_timed_fields_without_offset_use_kst(team):

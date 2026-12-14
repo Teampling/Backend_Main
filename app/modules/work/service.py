@@ -90,7 +90,7 @@ class WorkService:
                 work_id=work_id,
                 project_id=project_id,
                 title=title,
-                recipient_ids=assignee_ids,
+                recipient_ids=[member_id for member_id in assignee_ids if member_id != actor_member_id],
             )
             await self.session.commit()
             return await self.get(work_id, project_id=project_id)
@@ -133,7 +133,10 @@ class WorkService:
             if new_assignee_ids is not None:
                 prev_assignees = set(await self.repository.get_assignee_ids(target_work_id))
                 await self.repository.set_assignees(target_work_id, new_assignee_ids)
-                newly_added = [m for m in dict.fromkeys(new_assignee_ids) if m not in prev_assignees]
+                newly_added = [
+                    member_id for member_id in dict.fromkeys(new_assignee_ids)
+                    if member_id not in prev_assignees and member_id != actor_member_id
+                ]
                 NotificationEvents.work_assigned(
                     self.session,
                     work_id=updated.id,
@@ -149,7 +152,10 @@ class WorkService:
                 else:
                     assignee_ids = await self.repository.get_assignee_ids(target_work_id)
                 participants = await self.repository.participants(project_id)
-                recipients = [m for m in dict.fromkeys([*assignee_ids, updated.author_id]) if m in participants]
+                recipients = [
+                    member_id for member_id in dict.fromkeys([*assignee_ids, updated.author_id])
+                    if member_id in participants and member_id != actor_member_id
+                ]
                 NotificationEvents.work_status_changed(
                     self.session,
                     work_id=updated.id,
