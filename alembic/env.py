@@ -23,6 +23,9 @@ from app.modules.project.models import ProjectMember
 from app.modules.project.models import ProjectInvitation
 from app.modules.resource.models import Resource
 from app.modules.work.models import Work
+from app.modules.coordination import models as coordination_models
+from app.modules.revisions import models as revision_models
+from app.modules.submission import models as submission_models
 from app.modules.chat.models import ChatRoom, ChatRoomMember, ChatMessage
 
 # this is the Alembic Config object, which provides

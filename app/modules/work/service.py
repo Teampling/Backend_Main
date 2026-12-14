@@ -1,18 +1,20 @@
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from typing import Any
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, select
+from starlette.concurrency import run_in_threadpool
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
+from app.modules.work.attachments import IMAGE_FORMATS, make_thumbnail
 from app.modules.work.models import Work, WorkAttachment, WorkChecklist, WorkEvent
 from app.modules.work.repository import WorkRepository
 from app.modules.work.schemas import (
-    ActivityIn, ActivityOut, ChecklistIn, ChecklistOut, EventOut, WorkCreateIn, WorkUpdateIn, day_boundary,
+    ActivityIn, ActivityOut, ChecklistIn, ChecklistOut, EventOut, WorkCreateIn, WorkFileOut, WorkUpdateIn, day_boundary,
 )
 from app.modules.notification.events import NotificationEvents
 from app.modules.notification.repository import OutboxEventRepository
@@ -252,12 +254,11 @@ class WorkService:
 
         if data.kind in ("result", "request"):
             self.require_contributor(work, actor)
-            version = await self.session.scalar(select(func.max(WorkEvent.version)).where(
-                WorkEvent.work_id == work.id, WorkEvent.kind == "result"
-            ))
+            version = await self.result_version(work.id)
             event.version = version
             if data.kind == "result":
                 event.version = (version or 0) + 1
+                self.advance_updated_at(work)
                 self.invalidate_review(work)
             else:
                 if data.reviewer_id == actor or data.reviewer_id not in await self.repository.participants(project_id):
@@ -271,6 +272,7 @@ class WorkService:
                     event.attachment_id = attachment.attachment_id
                     event.filename = attachment.filename
                     event.content_type = attachment.content_type
+                action = "검토 요청" if work.review_status == "none" else "재검토 요청"
                 work.reviewer_id = event.reviewer_id = data.reviewer_id
                 work.review_status = "requested"
                 if work.state == WorkState.DONE:
@@ -278,7 +280,7 @@ class WorkService:
                 label = f"v{version}" if version else "첨부 결과" if attachment else "링크 결과"
                 OutboxEventRepository(self.session).enqueue(
                     event_type=NotificationEventType.WORK_STATUS_CHANGED,
-                    title=f"검토 요청 · {work.title}", detail=f"{label} · {data.body}",
+                    title=f"{action} · {work.title} · {label}", detail=f"{label} · {data.body}",
                     target_type=NotificationTargetType.WORK, target_id=work.id,
                     project_id=project_id, recipient_ids=[data.reviewer_id],
                 )
@@ -294,6 +296,10 @@ class WorkService:
             event.reviewer_id = actor
             work.review_status = "approved" if data.kind == "approve" else "changes"
         return await self.record(event)
+
+    @staticmethod
+    def advance_updated_at(work: Work) -> None:
+        work.updated_at = max(datetime.now(timezone.utc), work.updated_at + timedelta(microseconds=1))
 
     @staticmethod
     def invalidate_review(work: Work) -> None:
@@ -320,6 +326,7 @@ class WorkService:
             same = idx < len(old) and old[idx]["text"] == item.text
             items.append({"id": old[idx]["id"] if same else str(uuid4()), **item.model_dump()})
         if items != old:
+            self.advance_updated_at(work)
             self.invalidate_review(work)
             if not row:
                 row = WorkChecklist(work_id=work_id)
@@ -342,28 +349,60 @@ class WorkService:
         await self.session.commit()
         return await self.get(work_id, project_id=project_id)
 
+    async def result_version(self, work_id: UUID) -> int | None:
+        return await self.session.scalar(select(func.max(WorkEvent.version)).where(
+            WorkEvent.work_id == work_id, WorkEvent.kind == "result",
+        ))
+
+    async def files(self, project_id: UUID, page: int, size: int) -> list[WorkFileOut]:
+        return await self.repository.files(project_id, page, size)
+
     async def attach(self, project_id: UUID, work_id: UUID, actor: UUID,
                      filename: str, mime: str, data: bytes) -> EventOut:
         work = await self.get(work_id, project_id=project_id, lock=True)
         self.require_contributor(work, actor)
         if work.attachment_count >= 30:
             raise AppError(409, "ATTACHMENT_LIMIT", "한 작업에 최대 30개까지 첨부할 수 있습니다.")
-        file = WorkAttachment(work_id=work_id, data=data)
+        thumbnail = None
+        if mime in IMAGE_FORMATS:
+            thumbnail = await run_in_threadpool(make_thumbnail, mime, data)
+            if thumbnail is None:
+                raise AppError(415, "UNSUPPORTED_FILE", "이미지 파일을 읽을 수 없습니다.")
+        file = WorkAttachment(work_id=work_id, data=data, thumbnail=thumbnail)
         self.session.add(file)
         work.attachment_count += 1
         if mime.startswith("image/"):
             work.preview_id = file.id
         self.invalidate_review(work)
         return await self.record(WorkEvent(work_id=work_id, actor_id=actor, kind="attachment", body="",
-                                           filename=filename, content_type=mime, attachment_id=file.id))
+                                           filename=filename, content_type=mime, attachment_id=file.id,
+                                           version=await self.result_version(work_id)))
 
     async def download(self, project_id: UUID, work_id: UUID, attachment_id: UUID) -> tuple[str, str, bytes]:
-        query = (select(WorkEvent.filename, WorkEvent.content_type, WorkAttachment.data)
+        row = await self.attachment_row(project_id, work_id, attachment_id, WorkAttachment.data)
+        return row.filename, row.content_type, row.data
+
+    async def thumbnail(self, project_id: UUID, work_id: UUID, attachment_id: UUID) -> tuple[str, str, bytes]:
+        legacy_image = case(
+            (WorkAttachment.thumbnail.is_(None) & WorkEvent.content_type.in_(tuple(IMAGE_FORMATS)),
+             WorkAttachment.data),
+        ).label("legacy_image")
+        row = await self.attachment_row(project_id, work_id, attachment_id, WorkAttachment.thumbnail, legacy_image)
+        thumbnail = row.thumbnail
+        if thumbnail is None and row.legacy_image is not None:
+            thumbnail = await run_in_threadpool(make_thumbnail, row.content_type, row.legacy_image)
+        if thumbnail is None:
+            raise AppError.not_found("첨부파일 미리보기")
+        return f"{row.filename.rsplit('.', 1)[0]}.jpg", "image/jpeg", thumbnail
+
+    async def attachment_row(self, project_id: UUID, work_id: UUID, attachment_id: UUID, *columns):
+        query = (select(WorkEvent.filename, WorkEvent.content_type, *columns)
                  .join(WorkAttachment, WorkAttachment.id == WorkEvent.attachment_id)
                  .join(Work, Work.id == WorkAttachment.work_id)
                  .where(Work.project_id == project_id, Work.id == work_id, Work.is_deleted.is_(False),
-                        WorkEvent.work_id == work_id, WorkEvent.kind == "attachment", WorkAttachment.id == attachment_id))
+                        WorkEvent.work_id == work_id, WorkEvent.kind == "attachment",
+                        WorkAttachment.id == attachment_id))
         row = (await self.session.execute(query)).one_or_none()
         if not row:
             raise AppError.not_found("첨부파일")
-        return row.filename, row.content_type, row.data
+        return row

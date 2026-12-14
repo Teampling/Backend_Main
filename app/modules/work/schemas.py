@@ -127,6 +127,7 @@ class WorkUpdateIn(WorkInput):
     }
 
 class WorkOut(SQLModel):
+    work_number: int = Field(description="작업 번호")
     review_status: Literal["none", "requested", "changes", "approved"] = "none"
     reviewer_id: UUID | None = None
     comment_count: int = 0
@@ -226,3 +227,15 @@ class ActivityOut(SQLModel):
     events: list[EventOut]
     checklist: list[ChecklistOut] = Field(default_factory=list)
     review_request_id: UUID | None = None
+
+
+class WorkFileOut(SQLModel):
+    work_id: UUID
+    attachment_id: UUID
+    filename: str
+    content_type: str
+    size_bytes: int
+    version: int | None
+    created_at: datetime
+    approved: bool
+    latest: bool

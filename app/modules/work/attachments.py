@@ -3,16 +3,18 @@ import re
 import struct
 import unicodedata
 import zlib
+from io import BytesIO
 from urllib.parse import quote
 
 from fastapi import Request, Response
+from PIL import Image, ImageOps
 from starlette.concurrency import run_in_threadpool
 from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 
 from app.core.exceptions import AppError
 
-MAX_BYTES = 5 * 1024 * 1024
+MAX_BYTES = 10 * 1024 * 1024
 MAX_BODY = MAX_BYTES + 64 * 1024
 MULTIPART = {"requestBody": {"required": True, "content": {"multipart/form-data": {"schema": {
     "type": "object", "required": ["file"], "properties": {"file": {"type": "string", "format": "binary"}}
@@ -129,7 +131,7 @@ async def read_upload(request: Request) -> tuple[str, str, bytes]:
         form = await MultiPartParser(request.headers, limited(), max_files=1, max_fields=0).parse()
     except (MultiPartException, ValueError) as exc:
         if total > MAX_BODY:
-            raise AppError(413, "FILE_TOO_LARGE", "최대 5MB까지 첨부할 수 있습니다.") from exc
+            raise AppError(413, "FILE_TOO_LARGE", "최대 10MiB까지 첨부할 수 있습니다.") from exc
         raise AppError.bad_request("올바른 파일을 첨부하세요.") from exc
     try:
         file = form.get("file")
@@ -141,13 +143,41 @@ async def read_upload(request: Request) -> tuple[str, str, bytes]:
     finally:
         await form.close()
     if len(data) > MAX_BYTES:
-        raise AppError(413, "FILE_TOO_LARGE", "최대 5MB까지 첨부할 수 있습니다.")
+        raise AppError(413, "FILE_TOO_LARGE", "최대 10MiB까지 첨부할 수 있습니다.")
     if not 1 <= len(filename) <= 180 or any(c in "/\\" or unicodedata.category(c)[0] == "C" for c in filename):
         raise AppError.bad_request("파일 이름을 확인하세요.")
     if (mime not in FORMATS or filename.rpartition(".")[2].lower() not in FORMATS[mime][0]
             or not await run_in_threadpool(FORMATS[mime][1], data)):
         raise AppError(415, "UNSUPPORTED_FILE", "PNG, JPEG, WebP 이미지 또는 정적 PDF가 필요합니다.")
     return filename, mime, data
+
+
+THUMBNAIL_MAX_BYTES = 120_000
+IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
+
+
+def make_thumbnail(mime: str, data: bytes) -> bytes | None:
+    image_format = IMAGE_FORMATS.get(mime)
+    if image_format is None or len(data) > MAX_BYTES or not FORMATS[mime][1](data):
+        return None
+
+    try:
+        with Image.open(BytesIO(data), formats=[image_format]) as image:
+            if not dimensions(*image.size) or getattr(image, "is_animated", False):
+                return None
+            image.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            oriented = ImageOps.exif_transpose(image).convert("RGBA")
+            background = Image.new("RGB", oriented.size, "white")
+            background.paste(oriented, mask=oriented.getchannel("A"))
+        for edge in (512, 384, 256, 128):
+            background.thumbnail((edge, edge), Image.Resampling.LANCZOS)
+            output = BytesIO()
+            background.save(output, format="JPEG", quality=80)
+            if output.tell() <= THUMBNAIL_MAX_BYTES:
+                return output.getvalue()
+    except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
+        return None
+    return None
 
 
 def private_response(filename: str, mime: str, data: bytes) -> Response:

@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import Enum, Column
+from sqlalchemy import BigInteger, Column, Enum, Identity, UniqueConstraint
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy_utc import UtcDateTime
 from sqlmodel import Field, Relationship, SQLModel
@@ -24,6 +24,9 @@ class WorkAssignee(BaseModel, table=True):
 
 class Work(BaseModel, table=True):
     __tablename__ = "works"
+    __table_args__ = (UniqueConstraint("work_number", name="uq_works_work_number"),)
+
+    work_number: int = Field(sa_column=Column(BigInteger, Identity(always=True), nullable=False))
 
     project: "Project" = Relationship(back_populates="works")
     author: "Member" = Relationship(back_populates="created_works")
@@ -132,3 +135,4 @@ class WorkAttachment(SQLModel, table=True):
     id: UUID = Field(default_factory=uuid4, primary_key=True)
     work_id: UUID = Field(foreign_key="works.id", ondelete="CASCADE", index=True)
     data: bytes
+    thumbnail: bytes | None = None

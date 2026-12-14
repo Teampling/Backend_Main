@@ -18,7 +18,10 @@ from app.shared.schemas import ApiResponse
 from app.modules.skill.router import router as skill_router
 from app.modules.member.router import router as member_router
 from app.modules.project.router import router as project_router
-from app.modules.work.router import work_router, project_work_router
+from app.modules.work.router import work_router, project_work_router, project_work_files_router
+from app.modules.submission.router import router as submission_router
+from app.modules.coordination.router import router as coordination_router
+from app.modules.revisions.router import router as revisions_router
 from app.modules.notice.router import router as notice_router
 from app.modules.chat.router import router as chat_router
 from app.modules.notification.router import router as notification_router
@@ -69,7 +72,11 @@ def create_app() -> FastAPI:
     app.include_router(member_router)
     app.include_router(project_router)
     app.include_router(work_router)
+    app.include_router(project_work_files_router)
     app.include_router(project_work_router)
+    app.include_router(submission_router)
+    app.include_router(coordination_router)
+    app.include_router(revisions_router)
     app.include_router(notice_router)
     app.include_router(chat_router)
     app.include_router(notification_router)
@@ -108,8 +115,9 @@ def create_app() -> FastAPI:
     async def app_error_handler(_, exc: AppError):
         return JSONResponse(status_code=exc.status_code, content=exc.detail)
 
-    # Routers
-    # app.include_router(auth_router)
+    @app.get("/public/contact", response_model=ApiResponse[dict[str, str | None]])
+    def public_contact():
+        return ApiResponse(data={"email": settings.PUBLIC_CONTACT_EMAIL}, code="CONTACT_OK", message="서비스 문의")
 
     @app.get("/health", response_model=ApiResponse[HealthOut])
     def health():

@@ -10,7 +10,7 @@ from app.modules.member.dependencies import CurrentMemberDep
 from app.modules.work.attachments import MULTIPART, private_response, read_upload
 from app.modules.work.dependencies import ProjectParticipantDep, WorkServiceDep
 from app.modules.work.schemas import (
-    ActivityIn, ActivityOut, ChecklistIn, ChecklistOut, EventOut, WorkCreateIn, WorkOut, WorkUpdateIn,
+    ActivityIn, ActivityOut, ChecklistIn, ChecklistOut, EventOut, WorkCreateIn, WorkFileOut, WorkOut, WorkUpdateIn,
 )
 from app.shared.enums import WorkState
 from app.shared.schemas import ApiResponse, PageOut
@@ -20,6 +20,21 @@ work_router = APIRouter(prefix="/work", tags=["Work"])
 
 # 프로젝트 하위 워크 라우터 (예: /project/{project_id}/work)
 project_work_router = APIRouter(prefix="/project/{project_id}/work", tags=["Project Work"])
+
+
+project_work_files_router = APIRouter(prefix="/project/{project_id}", tags=["Project Work"])
+
+
+@project_work_files_router.get("/work-files", response_model=ApiResponse[list[WorkFileOut]])
+async def list_project_work_files(
+    project: ProjectParticipantDep,
+    service: WorkServiceDep,
+    response: Response,
+    page: Annotated[int, Query(ge=1, le=1_000_000)] = 1,
+    size: Annotated[int, Query(ge=1, le=100)] = 100,
+):
+    response.headers["Cache-Control"] = "private, no-store"
+    return ApiResponse.success(await service.files(project.id, page, size))
 
 
 # --- 전역 기능 ---
@@ -274,3 +289,13 @@ async def upload_attachment(project: ProjectParticipantDep, service: WorkService
 async def download_attachment(project: ProjectParticipantDep, service: WorkServiceDep,
                               work_id: UUID, attachment_id: UUID):
     return private_response(*await service.download(project.id, work_id, attachment_id))
+
+
+@project_work_router.get(
+    "/{work_id}/attachments/{attachment_id}/thumbnail",
+    response_class=Response,
+    responses={200: {"content": {"image/jpeg": {}}}},
+)
+async def download_attachment_thumbnail(project: ProjectParticipantDep, service: WorkServiceDep,
+                                        work_id: UUID, attachment_id: UUID):
+    return private_response(*await service.thumbnail(project.id, work_id, attachment_id))
