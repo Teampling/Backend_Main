@@ -9,11 +9,15 @@ from app.modules.notification.constants import NOTIFICATION_CHANNEL_PREFIX
 
 
 logger = logging.getLogger(__name__)
+SUBSCRIPTION_READY = {"type": "notification_subscription_ready"}
 
 class NotificationConnectionManager:
+    retry_delay = 1.0
+
     def __init__(self):
         self.active_connections: dict[UUID, set[WebSocket]] = {}
         self.sub_tasks: dict[UUID, asyncio.Task] = {}
+        self.ready_members: set[UUID] = set()
 
     async def connect(self, member_id: UUID, websocket: WebSocket):
         if member_id not in self.active_connections:
@@ -21,6 +25,8 @@ class NotificationConnectionManager:
             self.sub_tasks[member_id] = asyncio.create_task(self._subscribe(member_id))
 
         self.active_connections[member_id].add(websocket)
+        if member_id in self.ready_members:
+            await self._send(member_id, websocket, SUBSCRIPTION_READY)
 
     def disconnect(self, member_id: UUID, websocket: WebSocket):
         if member_id not in self.active_connections:
@@ -29,32 +35,41 @@ class NotificationConnectionManager:
         self.active_connections[member_id].discard(websocket)
 
         if not self.active_connections[member_id]:
+            self.ready_members.discard(member_id)
             task = self.sub_tasks.pop(member_id, None)
             if task:
                 task.cancel()
             del self.active_connections[member_id]
 
     async def _subscribe(self, member_id: UUID):
-        pubsub = redis_client.pubsub()
         channel = f"{NOTIFICATION_CHANNEL_PREFIX}{member_id}"
-        try:
-            await pubsub.subscribe(channel)
-            async for message in pubsub.listen():
-                if message["type"] == "message":
-                    data = json.loads(message["data"])
-                    await self._local_broadcast(member_id, data)
-        except asyncio.CancelledError:
-            await pubsub.unsubscribe(channel)
-        except Exception as e:
-            logger.error(f"알림 구독 오류 (member: {member_id}): {e}")
-            await pubsub.unsubscribe(channel)
+        while True:
+            try:
+                async with redis_client.pubsub() as pubsub:
+                    await pubsub.subscribe(channel)
+                    async for message in pubsub.listen():
+                        if message["type"] == "subscribe":
+                            self.ready_members.add(member_id)
+                            await self._local_broadcast(member_id, SUBSCRIPTION_READY)
+                        elif message["type"] == "message":
+                            data = json.loads(message["data"])
+                            await self._local_broadcast(member_id, data)
+            except Exception as e:
+                logger.warning("알림 구독 오류 (member: %s): %s", member_id, e)
+            self.ready_members.discard(member_id)
+            await asyncio.sleep(self.retry_delay)
 
     async def _local_broadcast(self, member_id: UUID, message: dict):
         for connection in list(self.active_connections.get(member_id, set())):
-            try:
-                await connection.send_json(message)
-            except Exception:
-                self.active_connections[member_id].discard(connection)
+            await self._send(member_id, connection, message)
+
+    async def _send(self, member_id: UUID, connection: WebSocket, message: dict):
+        try:
+            await connection.send_json(message)
+        except Exception:
+            connections = self.active_connections.get(member_id)
+            if connections is not None:
+                connections.discard(connection)
 
     @staticmethod
     async def publish(member_id: UUID, message: dict):
