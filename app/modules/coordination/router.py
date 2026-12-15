@@ -76,6 +76,7 @@ async def create_offline(data: OfflineIn, service: WriteService):
     item = OfflineEvidence(project_id=service.project.id, owner_id=service.actor, **data.model_dump())
     service.session.add(item)
     item_id = item.id
+    await service.notify_offline(item)
     await service.session.commit()
     return ApiResponse.success(item_id)
 
@@ -87,6 +88,7 @@ async def revise_offline(item_id: UUID, data: OfflineUpdate, service: WriteServi
     item.title, item.summary, item.reviewer_id = data.title, data.summary, data.reviewer_id
     item.version += 1
     item.status, item.correction = "pending", ""
+    await service.notify_offline(item)
     await service.session.commit()
     return ApiResponse.success(None)
 
@@ -108,5 +110,6 @@ async def review_offline(item_id: UUID, data: OfflineDecision, service: WriteSer
     item.version += 1
     item.status = "confirmed" if data.action == "confirm" else "correction"
     item.correction = data.correction if data.action == "correct" else ""
+    await service.notify_offline(item)
     await service.session.commit()
     return ApiResponse.success(None)

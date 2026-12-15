@@ -16,18 +16,25 @@ def event(seq, kind="result", actor=None, **fields):
 def test_actions_require_correct_role_state_and_revision():
     reviewer, owner = uuid4(), uuid4()
     issue = SimpleNamespace(reviewer_id=reviewer, owner_id=owner, revision=4, status="responded")
-    validate_transition(issue, reviewer, "resolve", 4)
+    validate_transition(issue, reviewer, "resolve", 4, current_reviewer=reviewer)
     for actor, action, revision, status in [
         (reviewer, "resolve", 3, 409), (owner, "resolve", 4, 403),
         (owner, "respond", 4, 409), (reviewer, "reopen", 4, 409),
     ]:
         with pytest.raises(AppError) as error:
-            validate_transition(issue, actor, action, revision)
+            validate_transition(issue, actor, action, revision, current_reviewer=reviewer)
         assert error.value.status_code == status
     issue.status = "resolved"
-    validate_transition(issue, reviewer, "reopen", 4)
+    validate_transition(issue, reviewer, "reopen", 4, current_reviewer=reviewer)
     issue.status = "open"
-    validate_transition(issue, owner, "respond", 4)
+    validate_transition(issue, owner, "respond", 4, current_reviewer=reviewer)
+
+
+def test_successor_reviewer_cannot_resolve_own_correction():
+    issue = SimpleNamespace(owner_id=uuid4(), reviewer_id=uuid4(), revision=2, status="responded")
+    with pytest.raises(AppError) as denied:
+        validate_transition(issue, issue.owner_id, "resolve", 2, current_reviewer=issue.owner_id)
+    assert denied.value.status_code == 403
 
 
 def test_response_must_reference_later_owner_material():
@@ -50,11 +57,12 @@ def test_revision_api_declares_discriminated_actions_and_validates_payload():
     app.include_router(router)
     contract = app.openapi()["paths"]["/project/{project_id}/work/{work_id}/revisions/{issue_id}"]["patch"]
     actions = contract["requestBody"]["content"]["application/json"]["schema"]["discriminator"]["mapping"]
-    assert set(actions) == {"respond", "resolve", "reopen"}
+    assert set(actions) == {"respond", "resolve", "reopen", "transfer_owner"}
     update = TypeAdapter(UpdateIssue)
     for invalid in [
         dict(action="resolve", revision=True),
         dict(action="reopen", revision=1, response_page=2),
+        dict(action="transfer_owner", revision=1),
         dict(action="respond", revision=1, response_page=0, response_event_id=uuid4(), changed_location="영역"),
     ]:
         with pytest.raises(ValidationError):

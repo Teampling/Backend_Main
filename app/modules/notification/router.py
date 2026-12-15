@@ -56,7 +56,9 @@ async def list_my_notifications(
 async def get_unread_count(
         current_member: CurrentMemberDep,
         service: NotificationServiceDep,
+        response: Response,
 ):
+    response.headers["Cache-Control"] = "private, no-store"
     count = await service.count_unread(current_member.id)
     return ApiResponse.success(
         code="NOTIFICATION_UNREAD_COUNT_FETCHED",

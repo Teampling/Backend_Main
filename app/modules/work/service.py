@@ -5,20 +5,23 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from sqlalchemy import case, func, select
+from sqlmodel import col
 from starlette.concurrency import run_in_threadpool
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.exceptions import AppError
+from app.modules.notification.activity import emit
+from app.modules.notification.events import NotificationEvents
+from app.modules.revisions.models import pending_required
+from app.modules.submission.activity import notify_evidence_invalidated
 from app.modules.work.attachments import IMAGE_FORMATS, make_thumbnail
 from app.modules.work.models import Work, WorkAttachment, WorkChecklist, WorkEvent
 from app.modules.work.repository import WorkRepository
 from app.modules.work.schemas import (
     ActivityIn, ActivityOut, ChecklistIn, ChecklistOut, EventOut, WorkCreateIn, WorkFileOut, WorkUpdateIn, day_boundary,
 )
-from app.modules.notification.events import NotificationEvents
-from app.modules.notification.repository import OutboxEventRepository
-from app.shared.enums import NotificationEventType, NotificationTargetType, WorkState
+from app.shared.enums import WorkState
 
 
 class WorkService:
@@ -119,9 +122,11 @@ class WorkService:
         if any(k != "state" and getattr(work, k) != v for k, v in patch.items()) or (
             new_assignee_ids is not None and set(new_assignee_ids) != set(work.assignee_ids)
         ):
-            self.invalidate_review(work)
-        if patch.get("state") == WorkState.DONE and work.review_status not in ("none", "approved"):
-            raise AppError(409, "REVIEW_REQUIRED", "검토 승인 후 완료할 수 있습니다.")
+            await self.invalidate_review(work, actor_member_id)
+        if patch.get("state") == WorkState.DONE:
+            await self.require_resolved(work.id)
+            if work.review_status not in ("none", "approved"):
+                raise AppError(409, "REVIEW_REQUIRED", "검토 승인 후 완료할 수 있습니다.")
         state_provided = "state" in patch
         prev_state = work.state
 
@@ -219,10 +224,14 @@ class WorkService:
             await self.session.rollback()
             raise
 
-    def latest_review_request(self, work_id: UUID):
+    @staticmethod
+    def latest_event(work_id: UUID, kind: str):
         return select(WorkEvent).where(
-            WorkEvent.work_id == work_id, WorkEvent.kind == "request",
-        ).order_by(WorkEvent.created_at.desc(), WorkEvent.id.desc()).limit(1)
+            col(WorkEvent.work_id) == work_id, col(WorkEvent.kind) == kind,
+        ).order_by(col(WorkEvent.created_at).desc(), col(WorkEvent.id).desc()).limit(1)
+
+    def latest_review_request(self, work_id: UUID):
+        return self.latest_event(work_id, "request")
 
     async def activity(self, project_id: UUID, work_id: UUID) -> ActivityOut:
         await self.get(work_id, project_id=project_id)
@@ -250,40 +259,53 @@ class WorkService:
                           url=str(data.url) if data.url else None)
         if data.kind == "comment":
             work.comment_count += 1
+            recipients = [work.author_id, *work.assignee_ids]
+            if work.reviewer_id is not None:
+                recipients.append(work.reviewer_id)
+            await emit(self.session, "work_comment", project_id=project_id, actor_id=actor,
+                       recipients=recipients, title=work.title, detail="새 댓글을 확인하세요.", target_id=work.id)
             return await self.record(event)
 
         if data.kind in ("result", "request"):
             self.require_contributor(work, actor)
-            version = await self.result_version(work.id)
-            event.version = version
             if data.kind == "result":
-                event.version = (version or 0) + 1
+                event.version = (await self.result_version(work.id) or 0) + 1
                 self.advance_updated_at(work)
-                self.invalidate_review(work)
+                await self.invalidate_review(work, actor, detail="새 결과가 등록되어 다시 검토해야 합니다.")
             else:
-                if data.reviewer_id == actor or data.reviewer_id not in await self.repository.participants(project_id):
+                reviewer = data.reviewer_id
+                if reviewer is None or reviewer == actor or reviewer not in await self.repository.participants(project_id):
                     raise AppError.bad_request("다른 프로젝트 참여자를 검토자로 지정하세요.")
-                attachment = await self.session.scalar(select(WorkEvent).where(
-                    WorkEvent.work_id == work.id, WorkEvent.kind == "attachment",
-                ).order_by(WorkEvent.created_at.desc(), WorkEvent.id.desc()).limit(1))
-                if version is None and attachment is None and not event.url:
+                # All material mutations also hold the work lock. Compare the same events we pin.
+                result = await self.session.scalar(self.latest_event(work.id, "result"))
+                attachment = await self.session.scalar(self.latest_event(work.id, "attachment"))
+                expected = data.expected_material
+                if expected is not None and (
+                    expected.result_event_id != (result.id if result else None)
+                    or expected.attachment_event_id != (attachment.id if attachment else None)
+                ):
+                    raise AppError(409, "STALE_REVIEW_MATERIAL", "검토할 자료가 변경되었습니다. 활동을 새로고침하세요.")
+                # Open changes need an owner response before the UI switches to read-only.
+                # Responded issues may be resolved during the new review, before approval.
+                await self.require_resolved(work.id, open_only=True)
+                if result is None and attachment is None and not event.url:
                     raise AppError(409, "REVIEW_RESULT_REQUIRED", "검토할 결과나 파일 또는 링크를 먼저 추가하세요.")
+                event.version = result.version if result else None
                 if attachment is not None:
                     event.attachment_id = attachment.attachment_id
                     event.filename = attachment.filename
                     event.content_type = attachment.content_type
-                action = "검토 요청" if work.review_status == "none" else "재검토 요청"
-                work.reviewer_id = event.reviewer_id = data.reviewer_id
+                detail = ("작업 결과를 검토해 주세요." if work.review_status == "none"
+                          else "작업 결과를 다시 검토해 주세요.")
+                was_approved = work.review_status == "approved"
+                work.reviewer_id = event.reviewer_id = reviewer
                 work.review_status = "requested"
                 if work.state == WorkState.DONE:
                     work.state = WorkState.DOING
-                label = f"v{version}" if version else "첨부 결과" if attachment else "링크 결과"
-                OutboxEventRepository(self.session).enqueue(
-                    event_type=NotificationEventType.WORK_STATUS_CHANGED,
-                    title=f"{action} · {work.title} · {label}", detail=f"{label} · {data.body}",
-                    target_type=NotificationTargetType.WORK, target_id=work.id,
-                    project_id=project_id, recipient_ids=[data.reviewer_id],
-                )
+                await emit(self.session, "review_requested", project_id=project_id, actor_id=actor,
+                           recipients=[reviewer], title=work.title, detail=detail, target_id=work.id)
+                if was_approved:
+                    await notify_evidence_invalidated(self.session, work, actor)
         else:
             if work.reviewer_id != actor:
                 raise AppError.forbidden("지정된 검토자만 처리할 수 있습니다.")
@@ -292,22 +314,48 @@ class WorkService:
             request = await self.session.scalar(self.latest_review_request(work.id))
             if request is None or request.id != data.review_request_id:
                 raise AppError(409, "STALE_REVIEW_REQUEST", "검토 요청이 변경되었습니다. 활동을 새로고침하세요.")
+            if data.kind == "approve":
+                await self.require_resolved(work.id)
             event.version = request.version
             event.reviewer_id = actor
             work.review_status = "approved" if data.kind == "approve" else "changes"
+            kind, detail = (("review_approved", "작업 결과가 승인되었습니다.") if data.kind == "approve"
+                            else ("review_changes", "검토자가 요청한 수정을 확인하세요."))
+            await emit(self.session, kind, project_id=project_id, actor_id=actor,
+                       recipients=[work.author_id, *work.assignee_ids, request.actor_id],
+                       title=work.title, detail=detail, target_id=work.id)
         return await self.record(event)
+
+    async def has_pending_required(self, work_id: UUID, *, open_only: bool = False) -> bool:
+        return bool(await self.session.scalar(select(pending_required(work_id, open_only=open_only))))
+
+    async def require_resolved(self, work_id: UUID, *, open_only: bool = False) -> None:
+        if await self.has_pending_required(work_id, open_only=open_only):
+            message = ("필수 수정에 새 결과나 첨부파일을 연결한 후 다시 검토를 요청하세요." if open_only
+                       else "검토자가 남은 필수 수정을 해결한 후 진행하세요.")
+            raise AppError(409, "REQUIRED_REVISION_PENDING", message)
 
     @staticmethod
     def advance_updated_at(work: Work) -> None:
         work.updated_at = max(datetime.now(timezone.utc), work.updated_at + timedelta(microseconds=1))
 
-    @staticmethod
-    def invalidate_review(work: Work) -> None:
+    async def invalidate_review(self, work: Work, actor: UUID,
+                                *, detail: str = "작업이 변경되어 다시 검토해야 합니다.") -> None:
         # Never reset a previously required review to 'none'.
-        if work.review_status != "none":
-            work.review_status = "changes"
-            if work.state == WorkState.DONE:
-                work.state = WorkState.DOING
+        previous = work.review_status
+        if previous == "none":
+            return
+        work.review_status = "changes"
+        if work.state == WorkState.DONE:
+            work.state = WorkState.DOING
+        if previous in ("approved", "requested"):
+            recipients = [work.author_id, *work.assignee_ids]
+            if work.reviewer_id is not None:
+                recipients.append(work.reviewer_id)
+            await emit(self.session, "review_invalidated", project_id=work.project_id, actor_id=actor,
+                       recipients=recipients, title=work.title, detail=detail, target_id=work.id)
+        if previous == "approved":
+            await notify_evidence_invalidated(self.session, work, actor)
 
     @staticmethod
     def require_contributor(work: Work, actor: UUID) -> None:
@@ -327,7 +375,7 @@ class WorkService:
             items.append({"id": old[idx]["id"] if same else str(uuid4()), **item.model_dump()})
         if items != old:
             self.advance_updated_at(work)
-            self.invalidate_review(work)
+            await self.invalidate_review(work, actor)
             if not row:
                 row = WorkChecklist(work_id=work_id)
                 self.session.add(row)
@@ -373,7 +421,7 @@ class WorkService:
         work.attachment_count += 1
         if mime.startswith("image/"):
             work.preview_id = file.id
-        self.invalidate_review(work)
+        await self.invalidate_review(work, actor, detail="새 파일이 등록되어 다시 검토해야 합니다.")
         return await self.record(WorkEvent(work_id=work_id, actor_id=actor, kind="attachment", body="",
                                            filename=filename, content_type=mime, attachment_id=file.id,
                                            version=await self.result_version(work_id)))

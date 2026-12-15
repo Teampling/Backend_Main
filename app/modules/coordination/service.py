@@ -8,6 +8,7 @@ from app.core.exceptions import AppError
 from app.modules.coordination.models import CoordinationRequest, OfflineEvidence, WorkDependency, utc_now
 from app.modules.coordination.rules import dependency_status, stale_membership, stale_transfer, would_cycle
 from app.modules.member.models import Member
+from app.modules.notification.activity import emit
 from app.modules.project.models import Project, ProjectMember
 from app.modules.work.models import Work, WorkAssignee, WorkEvent
 from app.modules.work.repository import WorkRepository
@@ -93,11 +94,15 @@ class CoordinationService:
         if self.actor not in {self.project.leader_id, work.author_id, *work.assignee_ids}:
             raise AppError.forbidden("작업 작성자, 담당자 또는 프로젝트 리더만 선행 작업을 변경할 수 있어요.")
         if remove:
-            await self.session.execute(delete(WorkDependency).where(
+            removed = await self.session.scalar(delete(WorkDependency).where(
                 WorkDependency.work_id == work_id, WorkDependency.upstream_id == upstream_id,
-            ))
+            ).returning(WorkDependency.work_id))
+            if not removed:
+                return
+            # A soft-deleted prerequisite can still be disconnected.
+            upstream = await self.work_repo.get_by_id(upstream_id, project_id=self.project.id)
         else:
-            await self.work(upstream_id)
+            upstream = await self.work(upstream_id)
             edges = await self.edges()
             if (work_id, upstream_id) in edges:
                 return
@@ -105,6 +110,14 @@ class CoordinationService:
             if would_cycle(edges, work_id, upstream_id):
                 raise conflict("이 선행 작업을 추가하면 작업 순서가 순환해요.")
             self.session.add(WorkDependency(work_id=work_id, upstream_id=upstream_id))
+        recipients = {work.author_id, *work.assignee_ids}
+        if upstream:
+            recipients.update([upstream.author_id, *upstream.assignee_ids])
+        label = work_title(upstream) if upstream else "삭제된 할 일"
+        await emit(self.session, "dependency_removed" if remove else "dependency_added",
+                   project_id=self.project.id, actor_id=self.actor, recipients=recipients,
+                   title=work_title(work), target_id=work.id,
+                   detail=f"먼저 끝낼 일에서 ‘{label}’ 연결을 해제했어요." if remove else f"먼저 끝낼 일: {label}")
         await self.session.commit()
 
     async def create_request(self, data):
@@ -140,6 +153,9 @@ class CoordinationService:
         )
         self.session.add(item)
         item_id = item.id
+        await emit(self.session, f"{item.kind}_requested", project_id=self.project.id, actor_id=self.actor,
+                   recipients=[item.recipient_id], title=work_title(work), target_id=item.id,
+                   detail="도움 요청에 답해 주세요." if item.kind == "help" else "담당 변경 요청에 답해 주세요.")
         await self.session.commit()
         return item_id
 
@@ -153,13 +169,14 @@ class CoordinationService:
             raise AppError.forbidden("이 요청을 처리할 권한이 없어요.")
         if item.status != "pending":
             raise conflict("이미 처리한 요청이에요.")
+        if stale_membership(item, await self.memberships()):
+            item.status = "stale"
+            await self.session.commit()
+            raise conflict("팀원 구성이 바뀌었어요. 새 요청을 보내 주세요.")
+        peer = item.recipient_id if action == "cancel" else item.sender_id
+        await self.require_peer(peer)
+        work = await self.work(item.work_id)
         if action == "accept":
-            if stale_membership(item, await self.memberships()):
-                item.status = "stale"
-                await self.session.commit()
-                raise conflict("팀원 구성이 바뀌었어요. 새 요청을 보내 주세요.")
-            await self.require_peer(item.sender_id)
-            work = await self.work(item.work_id)
             if item.kind == "transfer":
                 assignments = (await self.assignments([work.id]))[work.id]
                 if stale_transfer(item, work, assignments):
@@ -185,6 +202,10 @@ class CoordinationService:
                 raise conflict("이미 완료한 작업이에요.")
         item.status = {"accept": "accepted", "decline": "declined", "cancel": "cancelled"}[action]
         status = item.status
+        label = "도움 요청" if item.kind == "help" else "담당 변경 요청"
+        verb = {"accept": "수락", "decline": "거절", "cancel": "취소"}[action]
+        await emit(self.session, f"coordination_{status}", project_id=self.project.id, actor_id=self.actor,
+                   recipients=[peer], title=work_title(work), target_id=item.id, detail=f"{label}을 {verb}했어요.")
         await self.session.commit()
         return status
 
@@ -205,7 +226,9 @@ class CoordinationService:
         for item in requests:
             work = works[item.work_id]
             status = item.status
-            if status == "pending" and (stale_membership(item, memberships) or work.state == WorkState.DONE or (
+            if stale_membership(item, memberships):
+                continue
+            if status == "pending" and (work.state == WorkState.DONE or (
                 item.kind == "transfer" and stale_transfer(item, work, assignments[work.id])
             )):
                 status = "stale"
@@ -243,6 +266,15 @@ class CoordinationService:
         for event_id, work_id, kind in events:
             rows.append({"id": f"event:{event_id}", "title": work_title(works[work_id]), "summary": EVENT_LABELS[kind]})
         return rows
+
+    async def notify_offline(self, item: OfflineEvidence):
+        kind, recipient, detail = {
+            "pending": ("contribution_requested", item.reviewer_id, "팀원이 남긴 활동 기록을 확인해 주세요."),
+            "confirmed": ("contribution_confirmed", item.owner_id, "팀원이 활동 기록을 확인했어요."),
+            "correction": ("contribution_correction", item.owner_id, "수정 요청을 확인하고 기록을 보완해 주세요."),
+        }[item.status]
+        await emit(self.session, kind, project_id=self.project.id, actor_id=self.actor,
+                   recipients=[recipient], title=item.title, target_id=item.id, detail=detail)
 
     async def offline(self, item_id: UUID, *, reviewer: bool, version: int):
         item = await self.session.scalar(select(OfflineEvidence).where(

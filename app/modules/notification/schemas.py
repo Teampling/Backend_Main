@@ -70,7 +70,7 @@ class NotificationOut(SQLModel):
             notification_id=notification.id,
             invitation_token=invitation.token if invitation else None,
             invitation_status=invitation.status if invitation else None,
-            event_type=notification.event_type,
+            event_type=notification.public_event_type,
             title=notification.title,
             detail=notification.detail,
             target_type=target_type,

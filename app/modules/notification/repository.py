@@ -1,12 +1,12 @@
 from datetime import datetime, timezone
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from sqlalchemy import and_, func, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 from sqlmodel import select
 
-from app.modules.notification.models import OutboxEvent, Notification, NotificationRecipient
+from app.modules.notification.models import OutboxEvent, Notification, NotificationRecipient, storage_type
 from app.modules.notification.schemas import InvitationNotification
 from app.modules.project.models import Project, ProjectInvitation, ProjectMember, invitation_status
 from app.shared.enums import InvitationStatus, NotificationEventType, NotificationTargetType
@@ -47,8 +47,10 @@ class NotificationRepository:
             recipient_ids: list[UUID],
             created_at: datetime | None = None,
     ) -> Notification:
+        stored_type = storage_type(event_type)
         notification = Notification(
-            event_type=event_type,
+            event_type=stored_type,
+            action_type=event_type.value if stored_type != event_type.value else None,
             title=title,
             detail=detail,
             target_type=int(target_type.value),
@@ -204,10 +206,14 @@ class OutboxEventRepository:
             recipient_ids: list[UUID],
             invitation_sent_at: datetime | None = None,
     ) -> OutboxEvent:
+        key = uuid4()
+        stored_type = storage_type(event_type)
         event = OutboxEvent(
-            event_type=event_type,
+            id=key,
+            event_type=stored_type,
             payload={
-                "event_type": event_type.value,
+                "delivery_id": str(key),
+                "event_type": stored_type,
                 "title": title,
                 "detail": detail,
                 "target_type": int(target_type),
@@ -216,6 +222,8 @@ class OutboxEventRepository:
                 "recipient_ids": [str(member_id) for member_id in dict.fromkeys(recipient_ids)],
             },
         )
+        if stored_type != event_type.value:
+            event.payload["action_type"] = event_type.value
         if invitation_sent_at is not None:
             event.payload["invitation_sent_at"] = invitation_sent_at.isoformat()
         self.session.add(event)
@@ -225,6 +233,7 @@ class OutboxEventRepository:
         stmt = (
             select(OutboxEvent)
             .where(OutboxEvent.dispatched_at.is_(None))
+            .order_by(OutboxEvent.attempts, OutboxEvent.created_at, OutboxEvent.id)
             .limit(limit)
             .with_for_update(skip_locked=True)
         )

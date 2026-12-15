@@ -212,7 +212,8 @@ async def test_review_is_scoped_notified_and_gates_completion(team, session):
     outbox = await session.scalars(select(OutboxEvent).where(
         OutboxEvent.payload["target_id"].astext == str(team.task.id)))
     notices = [e.payload for e in outbox if e.payload["recipient_ids"] == [peer]]
-    assert len(notices) == 1 and "v1" in notices[0]["detail"] and "please" in notices[0]["detail"]
+    assert len(notices) == 1 and notices[0]["action_type"] == "review_requested"
+    assert notices[0]["detail"] and "please" not in notices[0]["detail"]
     assert (await event(team, "author", "approve", **decision)).status_code == 403
     assert (await complete("author")).status_code == 409
     assert (await event(team, "peer", "changes", **decision)).json()["data"]["version"] == 1

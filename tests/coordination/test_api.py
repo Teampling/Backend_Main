@@ -66,7 +66,7 @@ async def team(session, engine):
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
         async def call(role, method="GET", path="", **kwargs):
             return await client.request(method, base + path, headers={"role": role}, **kwargs)
-        yield SimpleNamespace(call=call, works=works, members=members, project=project)
+        yield SimpleNamespace(call=call, client=client, works=works, members=members, project=project)
 
 
 def request_input(team, kind="transfer"):

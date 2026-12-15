@@ -1,7 +1,7 @@
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
 
-from sqlalchemy import CheckConstraint, Index
+from sqlalchemy import CheckConstraint, Index, select, true
 from sqlalchemy_utc import UtcDateTime
 from sqlmodel import Field, SQLModel
 
@@ -29,9 +29,18 @@ class RevisionIssue(SQLModel, table=True):
     page: int
     region: str = Field(max_length=160)
     requested_change: str = Field(max_length=2000)
+    required: bool = Field(default=True, sa_column_kwargs={"server_default": true()})
     status: str = "open"
     revision: int = 1
     response_event_id: UUID | None = Field(default=None, foreign_key="work_events.id", ondelete="CASCADE")
     response_page: int | None = None
     changed_location: str | None = Field(default=None, max_length=400)
     created_at: datetime = Field(sa_type=UtcDateTime, default_factory=lambda: datetime.now(timezone.utc))
+
+
+def pending_required(work_id, *, open_only: bool = False):
+    """Shared gate for decisions, completion, approved files and submission evidence."""
+    return select(RevisionIssue.id).where(
+        RevisionIssue.work_id == work_id, RevisionIssue.required.is_(True),
+        RevisionIssue.status == "open" if open_only else RevisionIssue.status != "resolved",
+    ).exists()

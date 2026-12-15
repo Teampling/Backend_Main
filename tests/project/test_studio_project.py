@@ -110,7 +110,10 @@ async def test_resend_keeps_old_invitation_snapshots_unavailable(team, session, 
     original = await session.scalar(events)
 
     async def deliver(payload):
+        publish.reset_mock()
         await consumer._handle_message(uuid4().hex, {"data": json.dumps(payload)})
+        if publish.await_args is None:
+            return payload["delivery_id"]  # Replay of an already delivered invitation.
         member_id, message = publish.await_args.args
         assert member_id == team.peer.id
         assert message["target_type"] == NotificationTargetType.PROJECT
@@ -128,7 +131,7 @@ async def test_resend_keeps_old_invitation_snapshots_unavailable(team, session, 
         return {item["notification_id"]: item for item in items}
 
     first = await deliver(original)
-    unstamped = {key: value for key, value in original.items() if key != "invitation_sent_at"}
+    unstamped = {key: value for key, value in original.items() if key not in {"invitation_sent_at", "delivery_id"}}
     legacy_payload = {**unstamped, "target_type": NotificationTargetType.PROJECT, "target_id": str(team.id)}
     legacy = await deliver(legacy_payload)
     assert (await list_items())[first]["invitation_token"] == original_token
@@ -146,6 +149,7 @@ async def test_resend_keeps_old_invitation_snapshots_unavailable(team, session, 
 
     newest = await deliver(latest)
     delayed = await deliver(original)
+    assert delayed == first
     delayed_legacy = await deliver(legacy_payload)
     delayed_unstamped = await deliver(unstamped)
     items = await list_items()
