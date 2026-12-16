@@ -63,7 +63,7 @@ def stale_transfer(request: CoordinationRequest, work: Work, assignments: dict[U
     )
 
 
-def stale_membership(item: CoordinationRequest, memberships: dict[UUID, datetime | None]) -> bool:
+def stale_membership(item: CoordinationRequest, memberships: dict[UUID, datetime]) -> bool:
     return (item.sender_id not in memberships or item.recipient_id not in memberships
             or memberships[item.sender_id] != item.sender_membership
             or memberships[item.recipient_id] != item.recipient_membership)

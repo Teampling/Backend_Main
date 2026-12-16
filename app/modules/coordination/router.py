@@ -6,6 +6,7 @@ from sqlalchemy import select
 
 from app.core.database import DbSessionDep
 from app.core.exceptions import AppError
+from app.modules.coordination.inbox import member_inbox
 from app.modules.coordination.models import OfflineEvidence
 from app.modules.coordination.schemas import OfflineDecision, OfflineIn, OfflineUpdate, RequestDecision, RequestIn
 from app.modules.coordination.service import CoordinationService, conflict, lock_active_account
@@ -14,7 +15,13 @@ from app.modules.project.models import Project, ProjectMember
 from app.modules.work.dependencies import ProjectParticipantDep
 from app.shared.schemas import ApiResponse
 
-router = APIRouter(prefix="/project/{project_id}/coordination", tags=["Coordination"])
+router = APIRouter(tags=["Coordination"])
+project_router = APIRouter(prefix="/project/{project_id}/coordination")
+
+
+@router.get("/coordination/inbox")
+async def inbox(current_member: CurrentMemberDep, session: DbSessionDep):
+    return ApiResponse.success(await member_inbox(session, current_member.id))
 
 
 async def read_service(project: ProjectParticipantDep, current_member: CurrentMemberDep, session: DbSessionDep):
@@ -43,34 +50,34 @@ ReadService = Annotated[CoordinationService, Depends(read_service)]
 WriteService = Annotated[CoordinationService, Depends(write_service)]
 
 
-@router.get("")
+@project_router.get("")
 async def snapshot(service: ReadService):
     return ApiResponse.success(await service.snapshot())
 
 
-@router.put("/dependencies/{work_id}/{upstream_id}")
+@project_router.put("/dependencies/{work_id}/{upstream_id}")
 async def add_dependency(work_id: UUID, upstream_id: UUID, service: WriteService):
     await service.dependency(work_id, upstream_id, remove=False)
     return ApiResponse.success(None)
 
 
-@router.delete("/dependencies/{work_id}/{upstream_id}")
+@project_router.delete("/dependencies/{work_id}/{upstream_id}")
 async def remove_dependency(work_id: UUID, upstream_id: UUID, service: WriteService):
     await service.dependency(work_id, upstream_id, remove=True)
     return ApiResponse.success(None)
 
 
-@router.post("/requests", status_code=201)
+@project_router.post("/requests", status_code=201)
 async def send_request(data: RequestIn, service: WriteService):
     return ApiResponse.success(await service.create_request(data))
 
 
-@router.patch("/requests/{request_id}")
+@project_router.patch("/requests/{request_id}")
 async def decide_request(request_id: UUID, data: RequestDecision, service: WriteService):
     return ApiResponse.success(await service.decide_request(request_id, data.action))
 
 
-@router.post("/offline", status_code=201)
+@project_router.post("/offline", status_code=201)
 async def create_offline(data: OfflineIn, service: WriteService):
     await service.require_peer(data.reviewer_id)
     item = OfflineEvidence(project_id=service.project.id, owner_id=service.actor, **data.model_dump())
@@ -81,7 +88,7 @@ async def create_offline(data: OfflineIn, service: WriteService):
     return ApiResponse.success(item_id)
 
 
-@router.put("/offline/{item_id}")
+@project_router.put("/offline/{item_id}")
 async def revise_offline(item_id: UUID, data: OfflineUpdate, service: WriteService):
     item = await service.offline(item_id, reviewer=False, version=data.version)
     await service.require_peer(data.reviewer_id)
@@ -93,7 +100,7 @@ async def revise_offline(item_id: UUID, data: OfflineUpdate, service: WriteServi
     return ApiResponse.success(None)
 
 
-@router.delete("/offline/{item_id}")
+@project_router.delete("/offline/{item_id}")
 async def delete_offline(item_id: UUID, version: Annotated[int, Query(ge=1)], service: WriteService):
     item = await service.offline(item_id, reviewer=False, version=version)
     await service.session.delete(item)
@@ -101,7 +108,7 @@ async def delete_offline(item_id: UUID, version: Annotated[int, Query(ge=1)], se
     return ApiResponse.success(None)
 
 
-@router.patch("/offline/{item_id}/review")
+@project_router.patch("/offline/{item_id}/review")
 async def review_offline(item_id: UUID, data: OfflineDecision, service: WriteService):
     item = await service.offline(item_id, reviewer=True, version=data.version)
     await service.require_peer(item.owner_id)
@@ -113,3 +120,5 @@ async def review_offline(item_id: UUID, data: OfflineDecision, service: WriteSer
     await service.notify_offline(item)
     await service.session.commit()
     return ApiResponse.success(None)
+
+router.include_router(project_router)

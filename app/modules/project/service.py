@@ -332,7 +332,7 @@ class ProjectService:
         """
         멤버를 프로젝트에서 퇴출합니다.
         """
-        project = await self.get(project_id)
+        project = await self.locked_project(project_id)
         if member_id == project.leader_id:
             raise AppError.bad_request("리더는 자신을 퇴출할 수 없습니다.")
         
@@ -362,7 +362,9 @@ class ProjectService:
             actor_member_id: UUID,
             new_leader_member_id: UUID,
     ) -> Project:
-        project = await self.get(project_id, include_deleted=False)
+        project = await self.locked_project(project_id)
+        if project.leader_id != actor_member_id:
+            raise AppError.forbidden("해당 프로젝트의 리더 권한이 필요합니다.")
         if actor_member_id == new_leader_member_id:
             raise AppError.bad_request("본인에게 리더 권한을 위임할 수 없습니다.")
 
@@ -370,15 +372,20 @@ class ProjectService:
         if not new_leader:
             raise AppError.not_found(f"회원[{new_leader_member_id}]")
 
-        is_member = await self.repository.is_member(project_id, new_leader_member_id)
-        if not is_member:
+        incoming = await self.session.get(ProjectMember, (project_id, new_leader_member_id), populate_existing=True)
+        if incoming is None:
             raise AppError.bad_request("새 리더는 현재 프로젝트 멤버여야 합니다.")
 
         try:
+            # Move the epochs with their owners, without changing the leader-only row layout.
+            outgoing = await self.session.get(ProjectMember, (project_id, actor_member_id), populate_existing=True)
+            if outgoing is None:
+                self.session.add(ProjectMember(project_id=project_id, member_id=actor_member_id,
+                                               joined_at=project.leader_membership_epoch))
             project.leader_id = new_leader_member_id
+            project.leader_membership_epoch = incoming.joined_at
+            await self.session.delete(incoming)
             updated = await self.repository.save(project)
-            await self.repository.delete_member(project_id, new_leader_member_id)
-            self.session.add(ProjectMember(project_id=project_id, member_id=actor_member_id))
             NotificationEvents.project_leadership_transferred(
                 self.session,
                 project_id=project_id,

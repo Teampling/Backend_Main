@@ -4,6 +4,9 @@ from uuid import UUID, uuid4
 from sqlalchemy import DateTime, Index, text
 from sqlmodel import Field, SQLModel
 
+# Keep this literal in the inbox query so generic prepared plans can use the partial index.
+OPEN_INBOX_PREDICATE = "status = 'pending' OR (kind = 'help' AND status = 'accepted')"
+
 
 def utc_now():
     return datetime.now(timezone.utc)
@@ -20,6 +23,8 @@ class CoordinationRequest(SQLModel, table=True):
     __table_args__ = (
         Index("uq_coordination_pending_request", "work_id", "sender_id", "kind",
               unique=True, postgresql_where=text("status = 'pending'")),
+        Index("ix_coordination_open_recipient", "recipient_id", text("created_at DESC"), "id",
+              postgresql_where=text(OPEN_INBOX_PREDICATE)),
     )
     id: UUID = Field(primary_key=True, default_factory=uuid4)
     work_id: UUID = Field(foreign_key="works.id", ondelete="CASCADE", index=True)
