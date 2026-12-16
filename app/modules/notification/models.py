@@ -9,6 +9,22 @@ from sqlmodel import Field, Relationship
 from app.shared.enums import NotificationEventType, NotificationTargetType
 from app.shared.models.base import BaseModel
 
+
+# Shared with the previous release. New action names go in action_type.
+LEGACY_TYPES = frozenset({
+    "notice_created", "notice_updated", "work_assigned", "work_status_changed", "project_invited",
+    "project_member_joined", "project_invitation_declined", "project_member_removed", "project_leadership_transferred",
+})
+
+
+def storage_type(event_type: NotificationEventType) -> str:
+    return event_type.value if event_type.value in LEGACY_TYPES else "work_status_changed"
+
+
+def event_column():
+    return Column(Enum(*sorted(LEGACY_TYPES), name="notificationeventtype"), nullable=False)
+
+
 class Notification(BaseModel, table=True):
     __tablename__ = "notifications"
 
@@ -29,17 +45,8 @@ class Notification(BaseModel, table=True):
         description="알림 내용"
     )
 
-    event_type: NotificationEventType = Field(
-        sa_column=Column(
-            Enum(
-                NotificationEventType,
-                name="notificationeventtype",
-                values_callable=lambda x: [e.value for e in x],
-            ),
-            nullable=False,
-        ),
-        description="알림 유형"
-    )
+    event_type: str = Field(sa_column=event_column())
+    action_type: str | None = None
 
     target_type: int = Field(
         sa_type=SmallInteger,
@@ -60,8 +67,12 @@ class Notification(BaseModel, table=True):
         description="알림이 속한 프로젝트 고유키"
     )
 
+    @property
+    def public_event_type(self) -> NotificationEventType:
+        return NotificationEventType(self.action_type or self.event_type)
+
     def public_target(self) -> tuple[int, UUID | None]:
-        if self.event_type == NotificationEventType.PROJECT_INVITED:
+        if self.public_event_type == NotificationEventType.PROJECT_INVITED:
             return NotificationTargetType.PROJECT.value, self.project_id
         return self.target_type, self.target_id
 
@@ -97,17 +108,7 @@ class OutboxEvent(BaseModel, table=True):
         description="알림 발행 대기함 고유키"
     )
 
-    event_type: NotificationEventType = Field(
-        sa_column=Column(
-            Enum(
-                NotificationEventType,
-                name="notificationeventtype",
-                values_callable=lambda x: [e.value for e in x],
-            ),
-            nullable=False,
-        ),
-        description="알림 유형"
-    )
+    event_type: str = Field(sa_column=event_column())
 
     payload: dict = Field(
         sa_column=Column(JSONB, nullable=False),

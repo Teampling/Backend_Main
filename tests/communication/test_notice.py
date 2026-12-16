@@ -38,7 +38,7 @@ async def test_notice_receipt_per_member_and_targeted_reminder(team, session):
     payloads = (await session.scalars(select(OutboxEvent.payload).where(
         OutboxEvent.payload["target_id"].astext == notice["id"]
     ).order_by(OutboxEvent.created_at))).all()
-    assert [p["event_type"] for p in payloads] == ["notice_created", "notice_updated", "notice_updated"]
+    assert [p.get("action_type", p["event_type"]) for p in payloads] == ["notice_created", "notice_reminder", "notice_updated"]
     others = {str(team.reader.id), str(team.other.id)}
     assert [set(p["recipient_ids"]) for p in payloads] == [others, {str(team.other.id)}, others]
 

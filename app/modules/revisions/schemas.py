@@ -23,6 +23,7 @@ class CreateIssue(Input):
     page: PageNumber
     region: Region
     requested_change: RequestedChange
+    required: bool = Field(default=True, strict=True)
 
 
 class Respond(Input):
@@ -38,7 +39,13 @@ class ReviewDecision(Input):
     revision: int = Field(strict=True, ge=1)
 
 
-UpdateIssue = Annotated[Respond | ReviewDecision, Field(discriminator="action")]
+class TransferOwner(Input):
+    action: Literal["transfer_owner"]
+    revision: int = Field(strict=True, ge=1)
+    owner_id: UUID
+
+
+UpdateIssue = Annotated[Respond | ReviewDecision | TransferOwner, Field(discriminator="action")]
 
 
 class IssueOut(BaseModel):
@@ -50,6 +57,7 @@ class IssueOut(BaseModel):
     page: int
     region: str
     requested_change: str
+    required: bool
     status: Status
     revision: int
     response_page: int | None

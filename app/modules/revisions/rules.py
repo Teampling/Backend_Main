@@ -2,13 +2,21 @@ from app.core.exceptions import AppError
 
 REVIEWABLE_KINDS = ("request", "attachment", "result")
 TRANSITIONS = {"respond": ("open", "responded"), "resolve": ("responded", "resolved"),
-               "reopen": ("resolved", "open")}
+               "reopen": ("resolved", "open"), "transfer_owner": ("open", "open")}
 
 
-def validate_transition(issue, actor, action, revision):
-    owner_action = action == "respond"
-    if actor != (issue.owner_id if owner_action else issue.reviewer_id):
-        raise AppError.forbidden("지정된 담당자 또는 최초 검토자만 처리할 수 있습니다.")
+def validate_transition(issue, actor, action, revision, *, current_reviewer, transfer_allowed: bool = False):
+    if action == "respond":
+        allowed = actor == issue.owner_id
+    elif action == "transfer_owner":
+        allowed = transfer_allowed
+    elif action == "reopen":
+        allowed = actor == current_reviewer == issue.reviewer_id
+    else:
+        # A successor can resolve prior issues, but cannot sign off on their own submitted correction.
+        allowed = actor == current_reviewer and (actor == issue.reviewer_id or actor != issue.owner_id)
+    if not allowed:
+        raise AppError.forbidden("이 수정 지적을 처리할 권한이 없습니다.")
     if issue.revision != revision or issue.status != TRANSITIONS[action][0]:
         raise AppError(409, "STALE_REVISION_ISSUE", "지적 상태가 변경되었습니다. 목록을 새로고침하세요.")
 

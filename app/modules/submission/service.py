@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppError
 from app.modules.member.models import Member
 from app.modules.project.models import Project, ProjectMember
+from app.modules.revisions.models import pending_required
 from app.modules.work.models import Work, WorkAttachment, WorkEvent
 
 from .models import SubmissionPlan
@@ -19,7 +20,9 @@ def stale() -> AppError:
     return AppError(409, "STALE_SUBMISSION", "제출 정보나 작업 결과가 변경되었습니다. 새로고침 후 다시 확인하세요.")
 
 
-async def load_evidence(session: AsyncSession, project_id: UUID) -> dict[tuple[str, str], tuple[Candidate, Evidence]]:
+async def load_evidence(session: AsyncSession, project_id: UUID, blocked: set[UUID]) -> dict[
+    tuple[str, str], tuple[Candidate, Evidence]
+]:
     latest = (select(WorkEvent.id.label("event_id"), func.row_number().over(
         partition_by=(WorkEvent.work_id, WorkEvent.kind),
         order_by=(WorkEvent.created_at.desc(), WorkEvent.id.desc()),
@@ -49,7 +52,7 @@ async def load_evidence(session: AsyncSession, project_id: UUID) -> dict[tuple[s
         version = result.version if result else None
         request_row, approval_row, change_row = (rows.get(kind) for kind in ("request", "approve", "changes"))
         review = None
-        if request_row and approval_row and approval_row.review_status == "approved":
+        if request_row and approval_row and approval_row.review_status == "approved" and approval_row.id not in blocked:
             request, approval = request_row.WorkEvent, approval_row.WorkEvent
             if (order(approval) > order(request) and approval.version == request.version
                     and request.reviewer_id == approval.actor_id == approval_row.reviewer_id
@@ -83,7 +86,7 @@ class Evaluation:
 
 
 def evaluate(*, project_id: UUID, plan: Plan | None, revision: int, confirmations: dict, report: dict | None,
-             entries: dict, members: dict[str, str], actor: str, leader: str) -> Evaluation:
+             entries: dict, members: dict[str, str], actor: str, leader: str, required_pending: bool = False) -> Evaluation:
     checks = []
     snapshot_checks = []
     valid_confirmations = {}
@@ -119,14 +122,14 @@ def evaluate(*, project_id: UUID, plan: Plan | None, revision: int, confirmation
             files[UUID(evidence.attachment_id)] = evidence
 
     roles = [config.get("submitter_id"), config.get("backup_id")]
-    ready = bool(checks) and not any(check.issue for check in checks) and all(
+    ready = bool(checks) and not required_pending and not any(check.issue for check in checks) and all(
         role in members for role in roles if role
     )
     snapshot = fingerprint(str(project_id), revision, config, members, snapshot_checks)
     current = bool(report and report["snapshot"] == snapshot and ready)
     status = Status(plan=plan, revision=revision, can_edit=actor == leader,
                     can_report=ready and actor in roles and not current,
-                    can_download=bool(files) and all(check.issue is None for condition, check in
+                    can_download=bool(files) and not required_pending and all(check.issue is None for condition, check in
                         zip(config.get("conditions", []), checks) if condition["kind"] == "file")
                         and len(files) <= MAX_ZIP_FILES
                         and sum(item.size for item in files.values()) <= MAX_ZIP_BYTES,
@@ -141,6 +144,7 @@ class Submission:
         self.session = session
         self.project_id = project_id
         self.actor = str(actor_id)
+        self.blocked: set[UUID] = set()
 
     async def load(self, extra_work_ids=()):
         # Project serializes checklist writes, and work rows serialize with work activity mutations.
@@ -173,12 +177,19 @@ class Submission:
             await self.session.execute(select(Work.id).where(
                 Work.project_id == project.id, Work.id.in_(ids),
             ).order_by(Work.id).with_for_update())
-        self.entries = await load_evidence(self.session, project.id)
+        self.blocked = set(await self.session.scalars(select(Work.id).where(
+            Work.project_id == project.id, Work.is_deleted.is_(False), pending_required(Work.id),
+        )))
+        self.entries = await load_evidence(self.session, project.id, self.blocked)
         return self
 
     def evaluate(self) -> Evaluation:
         row = self.row
-        return evaluate(project_id=self.project_id, plan=Plan.model_validate(row.plan) if row else None,
+        plan = Plan.model_validate(row.plan) if row else None
+        # ZIPs can normally precede manual confirmations, but not outstanding corrections
+        # for any linked work (including a different work linked as a URL).
+        required_pending = bool(plan and any(item.work_id in self.blocked for item in plan.conditions))
+        return evaluate(project_id=self.project_id, plan=plan, required_pending=required_pending,
                         revision=row.revision if row else 0, confirmations=row.confirmations if row else {},
                         report=row.report if row else None, entries=self.entries, members=self.members,
                         actor=self.actor, leader=self.leader)

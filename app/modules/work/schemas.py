@@ -3,7 +3,7 @@ from typing import Literal
 from zoneinfo import ZoneInfo
 from uuid import UUID
 
-from pydantic import HttpUrl, PrivateAttr, StrictBool, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, HttpUrl, PrivateAttr, StrictBool, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 from sqlmodel import SQLModel, Field
 from app.shared.enums import WorkState
@@ -166,11 +166,18 @@ class WorkOut(SQLModel):
     }
 
 
+class ReviewMaterial(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    result_event_id: UUID | None
+    attachment_event_id: UUID | None
+
+
 class ActivityIn(SQLModel):
     model_config = {"extra": "forbid", "str_strip_whitespace": True}
     kind: Literal["comment", "result", "request", "approve", "changes"]
     reviewer_id: UUID | None = None
     review_request_id: UUID | None = None
+    expected_material: ReviewMaterial | None = None
     body: str = Field(max_length=4000)
     url: HttpUrl | None = None
 
@@ -180,6 +187,8 @@ class ActivityIn(SQLModel):
             raise PydanticCustomError("invalid_work", "검토 요청에만 검토자를 지정하세요.")
         if (self.kind in ("approve", "changes")) != (self.review_request_id is not None):
             raise PydanticCustomError("invalid_work", "검토 결정에는 검토 요청 ID가 필요합니다.")
+        if "expected_material" in self.model_fields_set and (self.kind != "request" or self.expected_material is None):
+            raise PydanticCustomError("invalid_work", "검토 요청에만 확인한 결과와 첨부 활동을 지정하세요.")
         if "\x00" in self.body or not (self.body or self.url or self.kind == "approve"):
             raise PydanticCustomError("invalid_work", "내용 또는 링크가 필요합니다.")
         if self.url and (self.url.username or self.url.password):

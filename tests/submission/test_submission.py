@@ -20,6 +20,7 @@ from app.modules.member.models import Member
 from app.modules.notice import models as notice_models  # noqa: F401
 from app.modules.project.models import Project, ProjectMember
 from app.modules.resource import models as resource_models  # noqa: F401
+from app.modules.revisions.router import router as revision_router
 from app.modules.submission.router import router
 from app.modules.work.models import Work, WorkAttachment, WorkEvent
 from app.modules.work.router import project_work_router
@@ -57,6 +58,7 @@ async def team(session, engine):
     register_exception_handlers(app)
     app.include_router(router)
     app.include_router(project_work_router)
+    app.include_router(revision_router)
     factory = async_sessionmaker(engine, autoflush=False)
 
     async def db():
@@ -80,7 +82,7 @@ async def team(session, engine):
 
         yield SimpleNamespace(call=call, work=work, ids={key: str(member.id) for key, member in members.items()},
                               task=task, foreign_task=foreign_task, foreign_event=foreign_event,
-                              file=file, file_event=file_event)
+                              file=file, file_event=file_event, client=client)
 
 
 def config(team, conditions, **changes):

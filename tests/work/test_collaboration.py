@@ -195,6 +195,28 @@ async def test_project_activity_preserves_versions_and_safe_links(team):
     assert (await team.call("author")).json()["data"]["comment_count"] == 1
 
 
+@pytest.mark.parametrize("editor", ["author", "worker"])
+async def test_nonfinal_stage_controls_keep_the_pending_review_and_its_material(team, editor):
+    result = await event(team, "worker", "result", "current material", url="https://example.org/result")
+    assert result.is_success
+    response = await event(team, "worker", "request", reviewer_id=team.ids["peer"])
+    assert response.is_success, response.text
+    request = response.json()["data"]
+    for unrelated_role in ("peer", "outsider"):
+        assert (await team.call(unrelated_role, "PATCH", json={"state": "doing"})).status_code == 403
+    for state in ("doing", "planned", "doing"):
+        moved = await team.call(editor, "PATCH", json={"state": state})
+        assert moved.is_success, moved.text
+        item = moved.json()["data"]
+        assert (item["state"], item["review_status"], item["reviewer_id"]) == (state, "requested", team.ids["peer"])
+        activity = (await team.call("peer", suffix="/activity")).json()["data"]
+        assert activity["review_request_id"] == request["id"]
+        assert next(row for row in activity["events"] if row["id"] == request["id"]) == request
+    assert (await team.call(editor, "PATCH", json={"state": "done"})).status_code == 409
+    assert (await event(team, "peer", "approve", "", review_request_id=request["id"])).is_success
+    assert (await team.call(editor, "PATCH", json={"state": "done"})).is_success
+
+
 async def test_review_is_scoped_notified_and_gates_completion(team, session):
     peer = team.ids["peer"]
     async def complete(role):
@@ -212,7 +234,8 @@ async def test_review_is_scoped_notified_and_gates_completion(team, session):
     outbox = await session.scalars(select(OutboxEvent).where(
         OutboxEvent.payload["target_id"].astext == str(team.task.id)))
     notices = [e.payload for e in outbox if e.payload["recipient_ids"] == [peer]]
-    assert len(notices) == 1 and "v1" in notices[0]["detail"] and "please" in notices[0]["detail"]
+    assert len(notices) == 1 and notices[0]["action_type"] == "review_requested"
+    assert notices[0]["detail"] and "please" not in notices[0]["detail"]
     assert (await event(team, "author", "approve", **decision)).status_code == 403
     assert (await complete("author")).status_code == 409
     assert (await event(team, "peer", "changes", **decision)).json()["data"]["version"] == 1

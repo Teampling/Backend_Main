@@ -11,6 +11,7 @@ from app.core.exceptions import AppError
 from app.modules.chat.models import ChatRoom, ChatMessage, ChatRoomMember
 from app.modules.member.models import Member
 from app.modules.project.models import Project, ProjectMember
+from app.modules.revisions.models import pending_required
 from app.modules.work.models import Work, WorkAssignee, WorkAttachment, WorkEvent
 from app.modules.work.schemas import WorkFileOut
 from app.shared.enums import ChatRoomType, WorkState
@@ -191,6 +192,7 @@ class WorkRepository:
                 func.octet_length(WorkAttachment.data).label("size_bytes"), attachment.created_at,
                 func.coalesce(bound_version, attachment.version).label("version"),
                 func.coalesce(and_(Work.review_status == "approved",
+                                   ~pending_required(Work.id),
                                    latest_request.c.attachment_id == attachment.attachment_id,
                                    approved_request), False).label("approved_binding"),
                 func.row_number().over(

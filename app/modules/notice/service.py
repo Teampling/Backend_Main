@@ -14,6 +14,7 @@ from app.modules.notice.models import Notice
 from app.modules.notice.repository import NoticeRepository
 from app.modules.notice.schemas import NoticeCreateIn, NoticeUpdateIn
 from app.modules.notification.events import NotificationEvents
+from app.modules.notification.activity import emit
 from app.modules.project.repository import ProjectRepository
 
 
@@ -200,9 +201,8 @@ class NoticeService:
             await self.session.execute(Notice.__table__.update().where(Notice.id == notice_id).values(
                 reminded_at=now, updated_at=Notice.updated_at
             ))
-            NotificationEvents.notice_updated(
-                self.session, notice_id=notice_id, project_id=project_id, title=f"[확인 요청] {notice.title}",
-                detail=notice.detail, recipient_ids=list(recipients),
-            )
+            await emit(self.session, "notice_reminder", target_id=notice_id, project_id=project_id,
+                       actor_id=leader_id, title=notice.title, recipients=recipients,
+                       detail="공지 내용을 읽고 확인을 눌러 주세요.")
         await self.session.commit()
         return len(recipients)

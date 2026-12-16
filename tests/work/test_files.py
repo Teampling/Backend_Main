@@ -1,6 +1,6 @@
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import select
+from sqlmodel import col, select
 
 from app.modules.notification.models import OutboxEvent
 from app.modules.work.models import WorkAttachment, WorkEvent
@@ -53,7 +53,7 @@ async def test_legacy_files_are_private_and_have_bounded_thumbnails(team, sessio
     assert (await team.call("peer", path=path)).json()["data"] == []
 
 
-async def test_file_library_tracks_the_approved_binding_and_review_titles(team, session):
+async def test_file_library_tracks_the_approved_binding_and_review_notifications(team, session):
     async def upload(name):
         response = await team.call("worker", "POST", "/attachments",
                                    files={"file": (name, tiny_png(), "image/png")})
@@ -70,19 +70,26 @@ async def test_file_library_tracks_the_approved_binding_and_review_titles(team, 
     assert (await event(team, "worker", "result")).is_success
     reviewer = team.ids["peer"]
     old = (await event(team, "worker", "request", reviewer_id=reviewer)).json()["data"]
+    assert old["version"] == 1
     assert (await event(team, "peer", "approve", review_request_id=old["id"])).is_success
     assert await files() == [(first, 1, True, True)]
     second = await upload("second.png")
     assert await files() == [(second, 1, True, False), (first, 1, False, False)]
     assert (await event(team, "worker", "result")).is_success
     current = (await event(team, "worker", "request", reviewer_id=reviewer)).json()["data"]
+    assert current["version"] == 2
     assert (await event(team, "peer", "approve", review_request_id=old["id"])).status_code == 409
     assert (await event(team, "peer", "approve", review_request_id=current["id"])).is_success
     assert await files() == [(second, 2, True, True), (first, 1, False, False)]
-    titles = await session.scalars(select(OutboxEvent.payload["title"].astext).where(
-        OutboxEvent.payload["target_id"].astext == str(team.task.id),
-    ).order_by(OutboxEvent.created_at))
-    assert titles.all() == ["검토 요청 · draft · v1", "재검토 요청 · draft · v2"]
+    payload = col(OutboxEvent.payload)
+    requests = await session.scalars(select(payload).where(
+        payload["target_id"].astext == str(team.task.id),
+        payload["action_type"].astext == "review_requested",
+    ).order_by(col(OutboxEvent.created_at)))
+    assert [(p["title"], p["detail"], p["recipient_ids"]) for p in requests] == [
+        ("draft", "작업 결과를 검토해 주세요.", [reviewer]),
+        ("draft", "작업 결과를 다시 검토해 주세요.", [reviewer]),
+    ]
 
 
 async def test_work_numbers_are_unique_and_stable(team):
