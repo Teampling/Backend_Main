@@ -240,7 +240,10 @@ class ActivityOut(SQLModel):
 
 class WorkFileOut(SQLModel):
     work_id: UUID
+    work_title: str
     attachment_id: UUID
+    event_id: UUID
+    upload_ordinal: int
     filename: str
     content_type: str
     size_bytes: int
@@ -248,3 +251,4 @@ class WorkFileOut(SQLModel):
     created_at: datetime
     approved: bool
     latest: bool
+    review_status: Literal["unreviewed", "requested", "changes", "approved", "invalidated"]

@@ -49,12 +49,13 @@ class CoordinationService:
             or_(Member.id == self.project.leader_id, Member.id.in_(members)),
         ).order_by(Member.username, Member.id))).all()
 
-    async def memberships(self) -> dict[UUID, datetime | None]:
+    async def memberships(self) -> dict[UUID, datetime]:
         rows = await self.session.execute(select(Member.id, ProjectMember.joined_at).outerjoin(
             ProjectMember, (ProjectMember.member_id == Member.id) & (ProjectMember.project_id == self.project.id),
         ).where(Member.is_deleted.is_(False),
                 or_(Member.id == self.project.leader_id, ProjectMember.member_id.is_not(None))))
-        return dict(rows.all())
+        return {member_id: joined_at if joined_at is not None else self.project.leader_membership_epoch
+                for member_id, joined_at in rows}
 
     async def require_peer(self, peer: UUID):
         if peer == self.actor:
@@ -147,7 +148,9 @@ class CoordinationService:
             existing.status = "stale"
             await self.session.flush()
         item = CoordinationRequest(
-            **data.model_dump(exclude_none=True), sender_id=self.actor, work_updated_at=work.updated_at,
+            **data.model_dump(exclude_none=True, exclude=(
+                {"progress", "working_material", "next_availability"} if data.kind == "help" else set()
+            )), sender_id=self.actor, work_updated_at=work.updated_at,
             sender_assigned_at=assignments.get(self.actor),
             sender_membership=memberships[self.actor], recipient_membership=memberships[data.recipient_id],
         )

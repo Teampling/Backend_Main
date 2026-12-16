@@ -2,10 +2,10 @@ from datetime import datetime, time, timezone
 from uuid import UUID
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, delete, func, or_, true, tuple_
+from sqlalchemy import and_, case, delete, func, or_, true, tuple_
 from sqlalchemy.orm import aliased
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select
+from sqlmodel import col, select
 
 from app.core.exceptions import AppError
 from app.modules.chat.models import ChatRoom, ChatMessage, ChatRoomMember
@@ -176,44 +176,62 @@ class WorkRepository:
             .scalar_subquery()
         )
         # The workflow locks the work and accepts decisions only for the current request.
-        approved_request = (
-            select(decision.id)
-            .where(decision.work_id == Work.id, decision.kind == "approve",
+        latest_decision = (
+            select(decision.kind)
+            .where(decision.work_id == Work.id, col(decision.kind).in_(("approve", "changes")),
+                   decision.actor_id == latest_request.c.reviewer_id,
                    decision.reviewer_id == latest_request.c.reviewer_id,
                    decision.version.is_not_distinct_from(latest_request.c.version),
                    tuple_(decision.created_at, decision.id) >
                    tuple_(latest_request.c.created_at, latest_request.c.id))
             .correlate(Work, latest_request)
-            .exists()
+            .order_by(col(decision.created_at).desc(), col(decision.id).desc())
+            .limit(1)
+            .lateral()
         )
+        upload_order = (col(attachment.created_at), col(attachment.id))
         files = (
             select(
-                attachment.work_id, attachment.attachment_id, attachment.filename, attachment.content_type,
+                attachment.work_id, col(Work.title).label("work_title"), attachment.attachment_id,
+                col(attachment.id).label("event_id"), attachment.filename, attachment.content_type,
                 func.octet_length(WorkAttachment.data).label("size_bytes"), attachment.created_at,
                 func.coalesce(bound_version, attachment.version).label("version"),
-                func.coalesce(and_(Work.review_status == "approved",
-                                   ~pending_required(Work.id),
-                                   latest_request.c.attachment_id == attachment.attachment_id,
-                                   approved_request), False).label("approved_binding"),
+                Work.review_status,
+                and_(latest_request.c.attachment_id == attachment.attachment_id,
+                     latest_request.c.reviewer_id == Work.reviewer_id).label("review_binding"),
+                latest_decision.c.kind.label("decision"),
+                (~pending_required(Work.id)).label("no_pending_revision"),
                 func.row_number().over(
                     partition_by=attachment.work_id,
-                    order_by=(attachment.created_at.desc(), attachment.id.desc()),
-                ).label("file_rank"),
-                attachment.id.label("event_id"),
+                    order_by=upload_order,
+                ).label("upload_ordinal"),
+                func.count().over(partition_by=attachment.work_id).label("upload_count"),
             )
             .select_from(Work)
             .join(attachment, and_(attachment.work_id == Work.id, attachment.kind == "attachment"))
             .join(WorkAttachment, and_(WorkAttachment.id == attachment.attachment_id,
                                        WorkAttachment.work_id == Work.id))
             .outerjoin(latest_request, true())
+            .outerjoin(latest_decision, true())
             .where(Work.project_id == project_id, Work.is_deleted.is_(False))
             .subquery()
         )
-        latest = files.c.file_rank == 1
+        latest = files.c.upload_ordinal == files.c.upload_count
+        approved = and_(latest, files.c.review_status == "approved", files.c.review_binding,
+                        files.c.decision == "approve", files.c.no_pending_revision)
+        review_status = case(
+            (approved, "approved"),
+            (and_(files.c.review_binding, latest, files.c.review_status == "requested"), "requested"),
+            (and_(files.c.review_binding, files.c.decision == "changes"), "changes"),
+            (and_(files.c.review_binding, files.c.decision == "approve"), "invalidated"),
+            else_="unreviewed",
+        )
         query = (
-            select(files.c.work_id, files.c.attachment_id, files.c.filename, files.c.content_type,
+            select(files.c.work_id, files.c.work_title, files.c.attachment_id, files.c.event_id,
+                   files.c.upload_ordinal, files.c.filename, files.c.content_type,
                    files.c.size_bytes, files.c.version, files.c.created_at,
-                   and_(latest, files.c.approved_binding).label("approved"), latest.label("latest"))
+                   func.coalesce(approved, False).label("approved"), latest.label("latest"),
+                   review_status.label("review_status"))
             .order_by(files.c.created_at.desc(), files.c.event_id.desc())
             .offset((page - 1) * size)
             .limit(size)

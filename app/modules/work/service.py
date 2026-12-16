@@ -422,9 +422,18 @@ class WorkService:
         if mime.startswith("image/"):
             work.preview_id = file.id
         await self.invalidate_review(work, actor, detail="새 파일이 등록되어 다시 검토해야 합니다.")
+        # The work lock serializes uploads. Preserve that order even if clocks tie or move back.
+        kind = col(WorkEvent.kind)
+        previous, version = (await self.session.execute(select(
+            func.max(col(WorkEvent.created_at)).filter(kind == "attachment"),
+            func.max(col(WorkEvent.version)).filter(kind == "result"),
+        ).where(col(WorkEvent.work_id) == work_id, kind.in_(("attachment", "result"))))).one()
+        uploaded_at = datetime.now(timezone.utc)
+        if previous is not None:
+            uploaded_at = max(uploaded_at, previous + timedelta(microseconds=1))
         return await self.record(WorkEvent(work_id=work_id, actor_id=actor, kind="attachment", body="",
                                            filename=filename, content_type=mime, attachment_id=file.id,
-                                           version=await self.result_version(work_id)))
+                                           version=version, created_at=uploaded_at))
 
     async def download(self, project_id: UUID, work_id: UUID, attachment_id: UUID) -> tuple[str, str, bytes]:
         row = await self.attachment_row(project_id, work_id, attachment_id, WorkAttachment.data)

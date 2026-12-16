@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import Enum, Column, DateTime, Index
+from sqlalchemy import Enum, Column, DateTime, Index, func
 from sqlmodel import Field, Relationship, SQLModel
 
 from app.shared.models.base import BaseModel
@@ -95,6 +95,11 @@ class Project(BaseModel, table=True):
     leader_id: UUID = Field(
         foreign_key="members.id",
         description="리더 사용자 고유키"
+    )
+    # Leaders normally have no ProjectMember row; carry the same membership epoch here.
+    leader_membership_epoch: datetime = Field(
+        default_factory=lambda: datetime.now(timezone.utc),
+        sa_column=Column(DateTime(timezone=True), nullable=False, server_default=func.now()),
     )
 
     name: str = Field(
