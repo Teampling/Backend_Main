@@ -25,7 +25,7 @@ router = APIRouter(prefix="/members", tags=["Member"])
     #응답 구조: ApiResponse - data: PageOut - items: MemberOut 리스트
     response_model=ApiResponse[PageOut[MemberOut]],
     summary="회원 목록 조회",
-    description="키워드, 페이지, 사이즈 조건으로 회원 목록을 조회합니다.",
+    description="키워드, 페이지, 사이즈 조건으로 회원 목록을 조회해요.",
 )
 async def list_members(
         service: MemberServiceDep,
@@ -63,7 +63,7 @@ async def list_members(
     path="/search",
     response_model=ApiResponse[MemberOut],
     summary="이메일로 회원 검색",
-    description="초대를 위해 이메일 주소와 정확히 일치하는 회원을 검색합니다.",
+    description="초대를 위해 이메일 주소와 정확히 일치하는 회원을 검색해요.",
 )
 async def search_member(
         service: MemberServiceDep,
@@ -73,7 +73,7 @@ async def search_member(
     member = await service.get_by_email(email)
     return ApiResponse.success(
         code="MEMBER_FOUND",
-        message="회원을 찾았습니다.",
+        message="회원을 찾았어요.",
         data=MemberOut.model_validate(member)
     )
 
@@ -81,7 +81,7 @@ async def search_member(
     path="/me",
     response_model=ApiResponse[MemberOut],
     summary="내 정보 조회",
-    description="현재 로그인한 회원의 정보를 조회합니다."
+    description="현재 로그인한 회원의 정보를 조회해요."
 )
 async def get_my_info(
         current_member: CurrentMemberDep,
@@ -99,7 +99,7 @@ async def get_my_info(
     path="/{member_id}",
     response_model=ApiResponse[MemberOut],
     summary="멤버 단건 조회",
-    description="member ID에 해당하는 멤버의 상세 정보를 조회합니다.",
+    description="member ID에 해당하는 멤버의 상세 정보를 조회해요.",
 )
 #DbSessionDep: DB 접속 정보
 #Path: 경로 변수에게 설명을 추가할 수 있도록 하는 것
@@ -123,7 +123,7 @@ async def get_member(
     response_model=ApiResponse[MemberOut],
     status_code=status.HTTP_201_CREATED,
     summary="회원 생성",
-    description="회원가입 기능입니다.",
+    description="회원가입 기능이에요.",
 )
 async def create_member(
         service: MemberServiceDep,
@@ -141,7 +141,7 @@ async def create_member(
     path="/{member_id}",
     response_model=ApiResponse[MemberOut],
     summary="회원 정보 수정",
-    description="회원 정보 수정 기능입니다."
+    description="회원 정보 수정 기능이에요."
 )
 async def update_member(
         #요청 들어오면 service = get_member_service() 자동 실행
@@ -177,7 +177,7 @@ async def update_member(
     path="/{member_id}/role",
     response_model=ApiResponse[MemberOut],
     summary="회원 권한 수정",
-    description="관리자가 특정 회원의 권한을 수정합니다."
+    description="관리자가 특정 회원의 권한을 수정해요."
 )
 async def update_member_role(
         service: MemberServiceDep,
@@ -202,7 +202,7 @@ async def update_member_role(
     path="/{member_id}",
     response_model=ApiResponse[None],
     summary="회원 삭제",
-    description="기존 회원을 삭제합니다. hard가 true면 완전 삭제, false면 soft delete 처리합니다.",
+    description="기존 회원을 삭제해요. hard가 true면 완전 삭제, false면 soft delete 처리해요.",
 )
 async def delete_member(
         service: MemberServiceDep,
@@ -227,7 +227,7 @@ async def delete_member(
     path="/{member_id}/restore",
     response_model=ApiResponse[MemberOut],
     summary="회원 복구",
-    description="soft delete 된 회원을 복구합니다."
+    description="soft delete 된 회원을 복구해요."
 )
 async def restore_member(
         service: MemberServiceDep,
@@ -251,7 +251,7 @@ async def restore_member(
     path="/login",
     response_model=TokenOut,
     summary="로그인",
-    description="이메일과 비밀번호를 통해 로그인 합니다."
+    description="이메일과 비밀번호를 통해 로그인해요."
 )
 async def login_member(
         service: MemberServiceDep,
@@ -265,7 +265,7 @@ async def login_member(
     path="/reissue",
     response_model=TokenOut,
     summary="refresh 토큰 재발급",
-    description="refresh 토큰으로 새로운 access 토큰과 refresh 토큰을 재발급합니다."
+    description="refresh 토큰으로 새로운 access 토큰과 refresh 토큰을 재발급해요."
 )
 async def reissue_refresh_token(
         service: MemberServiceDep,
@@ -279,7 +279,7 @@ async def reissue_refresh_token(
     path="/signup/verify/request",
     response_model=ApiResponse[None],
     summary="회원가입 이메일 인증 요청",
-    description="회원가입 전 이메일 중복 확인 및 인증 코드를 발송합니다."
+    description="회원가입 전 이메일 중복 확인 및 인증 코드를 발송해요."
 )
 async def request_signup_verification(
         service: MemberServiceDep,
@@ -288,7 +288,7 @@ async def request_signup_verification(
     await service.request_signup_verification(data.email)
     return ApiResponse.success(
         code="SIGNUP_VERIFY_CODE_SENT",
-        message="인증 코드가 이메일로 발송되었습니다.",
+        message="인증 코드가 이메일로 발송됐어요.",
         data=None
     )
 
@@ -297,7 +297,7 @@ async def request_signup_verification(
     path="/signup/verify/confirm",
     response_model=ApiResponse[None],
     summary="회원가입 이메일 인증 확인",
-    description="인증 코드를 검증하고 회원가입 가능한 상태로 표시합니다."
+    description="인증 코드를 검증하고 회원가입 가능한 상태로 표시해요."
 )
 async def confirm_signup_verification(
         service: MemberServiceDep,
@@ -309,7 +309,7 @@ async def confirm_signup_verification(
     )
     return ApiResponse.success(
         code="SIGNUP_VERIFY_SUCCESS",
-        message="이메일 인증이 완료되었습니다.",
+        message="이메일 인증이 완료됐어요.",
         data=None
     )
 
@@ -318,7 +318,7 @@ async def confirm_signup_verification(
     path="/password/reset/request",
     response_model=ApiResponse[None],
     summary="비밀번호 재설정 요청",
-    description="이메일로 6자리 인증 코드를 발송합니다."
+    description="이메일로 6자리 인증 코드를 발송해요."
 )
 async def request_password_reset(
         service: MemberServiceDep,
@@ -327,7 +327,7 @@ async def request_password_reset(
     await service.request_password_reset(data.email)
     return ApiResponse.success(
         code="PASSWORD_RESET_CODE_SENT",
-        message="인증 코드가 이메일로 발송되었습니다.",
+        message="인증 코드가 이메일로 발송됐어요.",
         data=None
     )
 
@@ -336,7 +336,7 @@ async def request_password_reset(
     path="/password/reset/confirm",
     response_model=ApiResponse[None],
     summary="비밀번호 재설정 확정",
-    description="이메일과 인증 코드, 새 비밀번호를 받아 비밀번호를 변경합니다."
+    description="이메일과 인증 코드, 새 비밀번호를 받아 비밀번호를 변경해요."
 )
 async def confirm_password_reset(
         service: MemberServiceDep,
@@ -349,6 +349,6 @@ async def confirm_password_reset(
     )
     return ApiResponse.success(
         code="PASSWORD_RESET_SUCCESS",
-        message="비밀번호가 성공적으로 변경되었습니다.",
+        message="비밀번호가 성공적으로 변경됐어요.",
         data=None
     )

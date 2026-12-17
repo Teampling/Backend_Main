@@ -70,6 +70,6 @@ def decode_token(token: str) -> dict[str, Any]:
             algorithms=[settings.JWT_ALGORITHM],
         )
     except ExpiredSignatureError as e:
-        raise ValueError("만료된 토큰입니다.") from e
+        raise ValueError("만료된 토큰이에요.") from e
     except InvalidTokenError as e:
-        raise ValueError("유효하지 않은 토큰입니다.") from e
+        raise ValueError("유효하지 않은 토큰이에요.") from e

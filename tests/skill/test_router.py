@@ -118,7 +118,7 @@ def test_create_skill은_name이_없으면_422를_반환한다(client, mock_skil
     mock_skill_service.create.assert_not_called()
 
 def test_create_skill은_지원하지_않는_파일형식이면_400을_반환한다(client, mock_skill_service):
-    mock_skill_service.create.side_effect = AppError.bad_request("지원하지 않는 파일 형식입니다.")
+    mock_skill_service.create.side_effect = AppError.bad_request("지원하지 않는 파일 형식이에요.")
 
     response = client.post(
         "/skills",
@@ -176,7 +176,7 @@ def test_update_skill은_UUID형식이_아니면_422를_반환한다(client, moc
 
 def test_update_skill은_지원하지_않는_파일형식이면_400을_반환한다(client, mock_skill_service):
     skill_id = uuid4()
-    mock_skill_service.update.side_effect = AppError.bad_request("지원하지 않는 파일 형식입니다.")
+    mock_skill_service.update.side_effect = AppError.bad_request("지원하지 않는 파일 형식이에요.")
 
     response = client.patch(
         f"/skills/{skill_id}",

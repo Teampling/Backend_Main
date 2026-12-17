@@ -40,9 +40,9 @@ async def write_service(project_id: UUID, current_member: CurrentMemberDep, sess
             ProjectMember.project_id == project_id, ProjectMember.member_id == current_member.id,
         ).with_for_update(read=True))
         if not member:
-            raise AppError.forbidden("해당 프로젝트의 참여자가 아닙니다.")
+            raise AppError.forbidden("해당 프로젝트의 참여자가 아니에요.")
     if not await lock_active_account(session, current_member.id):
-        raise AppError.unauthorized("삭제된 사용자입니다.")
+        raise AppError.unauthorized("삭제된 사용자예요.")
     return CoordinationService(session, project, current_member.id)
 
 

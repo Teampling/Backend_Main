@@ -27,7 +27,7 @@ class SkillService:
     async def get(self, skill_id: UUID, *, include_deleted: bool = False) -> Skill:
         skill = await self.repo.get_by_id(skill_id, include_deleted=include_deleted)
         if not skill:
-            raise AppError.not_found(f"Skill[{skill_id}]")
+            raise AppError.not_found("스킬")
         return skill
 
     async def list(
@@ -66,7 +66,7 @@ class SkillService:
     ) -> Skill:
         existing = await self.repo.get_by_name(data.name)
         if existing:
-            raise AppError.bad_request(f"[{data.name}]은(는) 이미 존재하는 스킬 이름입니다.")
+            raise AppError.bad_request("이미 있는 스킬 이름이에요.")
 
         payload = data.model_dump(mode="json")
 
@@ -90,7 +90,8 @@ class SkillService:
                 except Exception:
                     logger.error(f"업로드 실패 후 이미지 롤백 삭제 실패: {icon_object_name}",exc_info=True)
             await self.session.rollback()
-            raise AppError.bad_request(f"스킬 생성 중 DB 무결성 오류가 발생했습니다: {str(e)}")
+            logger.exception("스킬 저장 중 무결성 오류")
+            raise AppError.bad_request("이미 있는 스킬이거나 입력이 겹쳐서 저장하지 못했어요.")
 
     async def update(
             self,
@@ -100,7 +101,7 @@ class SkillService:
     ) -> Skill:
         skill = await self.repo.get_by_id(skill_id, include_deleted=False)
         if not skill:
-            raise AppError.not_found(f"Skill[{skill_id}]")
+            raise AppError.not_found("스킬")
 
         patch = data.model_dump(mode="json", exclude_unset=True)
 
@@ -108,7 +109,7 @@ class SkillService:
             new_name = patch["name"]
             existing = await self.repo.get_by_name(new_name)
             if existing and existing.id != skill.id:
-                raise AppError.bad_request(f"[{new_name}]은(는) 이미 존재하는 스킬 이름입니다.")
+                raise AppError.bad_request("이미 있는 스킬 이름이에요.")
 
         old_image_url = skill.img_url
         icon_object_name = None
@@ -144,7 +145,8 @@ class SkillService:
                 except Exception:
                     logger.error(f"업로드 실패 후 이미지 롤백 삭제 실패: {icon_object_name}",exc_info=True)
             await self.session.rollback()
-            raise AppError.bad_request(f"스킬 생성 중 DB 무결성 오류가 발생했습니다: {str(e)}")
+            logger.exception("스킬 저장 중 무결성 오류")
+            raise AppError.bad_request("이미 있는 스킬이거나 입력이 겹쳐서 저장하지 못했어요.")
 
     async def delete(self, skill_id: UUID, *, hard: bool = False) -> None:
         skill = await self.get(skill_id, include_deleted=True)
@@ -171,10 +173,10 @@ class SkillService:
     async def restore(self, skill_id: UUID) -> Skill:
         skill = await self.repo.get_by_id(skill_id, include_deleted=True)
         if not skill:
-            raise AppError.not_found(f"Skill[{skill_id}]")
+            raise AppError.not_found("스킬")
 
         if not skill.is_deleted:
-            raise AppError.bad_request(f"Skill[{skill_id}]은(는) 삭제된 상태가 아닙니다.")
+            raise AppError.bad_request("삭제된 상태가 아닌 스킬이에요.")
 
         try:
             skill.is_deleted = False
@@ -186,7 +188,7 @@ class SkillService:
             return restored
         except IntegrityError:
             await self.session.rollback()
-            raise AppError.bad_request("스킬 복구 중 무결성 오류가 발생했습니다.")
+            raise AppError.bad_request("스킬을 복구하지 못했어요. 잠시 후 다시 시도해 주세요.")
         except Exception:
             await self.session.rollback()
             raise

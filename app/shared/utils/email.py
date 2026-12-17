@@ -11,10 +11,10 @@ logger = logging.getLogger(__name__)
 
 async def send_email(subject: str, recipient: str, body: str):
     """
-    aiosmtplib를 사용하여 이메일을 비동기로 발송합니다.
+    aiosmtplib를 사용하여 이메일을 비동기로 발송해요.
     """
     if not settings.SMTP_USER or not settings.SMTP_PASSWORD:
-        logger.warning("SMTP 설정이 없어 이메일을 발송하지 않았습니다.")
+        logger.warning("SMTP 설정이 없어 이메일을 발송하지 않았어요.")
         return
 
     message = MIMEMultipart()
@@ -35,11 +35,11 @@ async def send_email(subject: str, recipient: str, body: str):
             start_tls=True,
         )
     except Exception:
-        logger.warning("이메일 발송 중 오류가 발생했습니다.")
+        logger.warning("이메일 발송 중 오류가 발생했어요.")
 
 def generate_verification_code(length: int = 6) -> str:
     """
-    지정된 길이의 랜덤 숫자 코드를 생성합니다.
+    지정된 길이의 랜덤 숫자 코드를 생성해요.
     """
     return "".join(random.choices(string.digits, k=length))
 
@@ -50,7 +50,7 @@ async def send_verification_email(
     custom_message: str | None = None
 ):
     """
-    인증 코드를 포함한 이메일을 발송하고 Redis에 저장합니다.
+    인증 코드를 포함한 이메일을 발송하고 Redis에 저장해요.
     
     :param email: 수신자 이메일
     :param code: 6자리 인증 코드
@@ -63,22 +63,22 @@ async def send_verification_email(
 
     # 이메일 제목 및 본문 설정
     subjects = {
-        "signup": "[Teampling] 회원가입 인증 코드입니다.",
-        "reset_password": "[Teampling] 비밀번호 재설정 인증 코드입니다.",
-        "common": "[Teampling] 인증 코드입니다."
+        "signup": "[Teampling] 회원가입 인증 코드예요.",
+        "reset_password": "[Teampling] 비밀번호 재설정 인증 코드예요.",
+        "common": "[Teampling] 인증 코드예요."
     }
     subject = subjects.get(purpose, subjects["common"])
 
     if custom_message:
-        body = f"{custom_message}\n\n인증 코드: {code}\n\n이 코드는 5분 동안 유효합니다."
+        body = f"{custom_message}\n\n인증 코드: {code}\n\n이 코드는 5분 동안 유효해요."
     else:
-        body = f"요청하신 인증 코드는 다음과 같습니다.\n\n인증 코드: {code}\n\n이 코드는 5분 동안 유효합니다."
+        body = f"요청하신 인증 코드는 다음과 같아요.\n\n인증 코드: {code}\n\n이 코드는 5분 동안 유효해요."
 
     await send_email(subject, email, body)
 
 async def verify_code(email: str, code: str, purpose: str = "signup") -> bool:
     """
-    Redis에 저장된 코드와 입력된 코드가 일치하는지 확인합니다.
+    Redis에 저장된 코드와 입력된 코드가 일치하는지 확인해요.
     """
     redis_key = f"verify:{purpose}:{email}"
     stored_code = await redis_client.get(redis_key)

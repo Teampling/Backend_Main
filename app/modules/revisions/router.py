@@ -28,7 +28,7 @@ ISSUE_LIMIT = 200
 async def notify_request(session: DbSessionDep, work: Work, issue: RevisionIssue, actor_id: UUID) -> None:
     await emit(session, "revision_requested", project_id=work.project_id, actor_id=actor_id,
                recipients=[issue.owner_id], title=work.title, target_id=work.id,
-               detail="필수 수정 요청을 확인하세요." if issue.required else "새 검토 의견을 확인하세요.")
+               detail="필수 수정 요청을 확인해 주세요." if issue.required else "새 검토 의견을 확인해 주세요.")
 
 
 async def return_to_owner(service: WorkServiceDep, work: Work, issue: RevisionIssue, *, first_pending: bool) -> None:
@@ -83,7 +83,7 @@ async def guard_required_reopen(service: WorkServiceDep, work: Work, issue: Revi
         col(WorkEvent.work_id) == work.id, col(WorkEvent.kind) == "revision_resolved",
         col(WorkEvent.body) == resolution_binding(issue, request),
     ).limit(1)):
-        raise AppError(409, "STALE_REVISION_APPROVAL", "현재 승인에 대해서는 새 수정 지적을 등록하세요.")
+        raise AppError(409, "STALE_REVISION_APPROVAL", "현재 승인에 대해서는 새 수정 요청을 등록해 주세요.")
 
 
 @router.get("", response_model=ApiResponse[list[IssueOut]])
@@ -107,17 +107,17 @@ async def create_issue(project: ProjectParticipantDep, current_member: CurrentMe
                        service: WorkServiceDep, session: DbSessionDep, data: CreateIssue):
     work = await service.get(work_id, project_id=project.id, lock=True)
     if current_member.id != work.reviewer_id:
-        raise AppError.forbidden("지정된 검토자만 수정 지적을 등록할 수 있습니다.")
+        raise AppError.forbidden("지정된 검토자만 수정 요청을 등록할 수 있어요.")
     head = await session.scalar(select(WorkEvent.id).where(
         WorkEvent.work_id == work_id, WorkEvent.kind.in_(REVIEWABLE_KINDS)
     ).order_by(WorkEvent.created_at.desc(), WorkEvent.id.desc()).limit(1))
     if data.expected_head_id != head:
-        raise AppError(409, "STALE_REVISION_SOURCE", "새 작업 활동이 있습니다. 버전을 다시 확인하세요.")
+        raise AppError(409, "STALE_REVISION_SOURCE", "새 작업 활동이 있어요. 버전을 다시 확인해 주세요.")
     source = await work_event(session, work_id, data.source_event_id)
     if source.kind not in REVIEWABLE_KINDS or (source.kind == "request" and source.reviewer_id != current_member.id):
-        raise AppError.bad_request("검토할 결과, 첨부파일 또는 본인에게 지정된 검토 요청을 선택하세요.")
+        raise AppError.bad_request("검토할 결과, 첨부파일 또는 본인에게 지정된 검토 요청을 선택해 주세요.")
     if not await active_assignee(session, project, work, data.owner_id):
-        raise AppError.bad_request("프로젝트에 참여 중인 작업 담당자를 선택하세요.")
+        raise AppError.bad_request("프로젝트에 참여 중인 작업 담당자를 선택해 주세요.")
 
     existing_issues = select(RevisionIssue).where(RevisionIssue.work_id == work_id)
     duplicate = await session.scalar(existing_issues.with_only_columns(RevisionIssue.id).where(
@@ -126,9 +126,9 @@ async def create_issue(project: ProjectParticipantDep, current_member: CurrentMe
         RevisionIssue.region == data.region, RevisionIssue.requested_change == data.requested_change,
     ).limit(1))
     if duplicate:
-        raise AppError(409, "DUPLICATE_REVISION_ISSUE", "같은 수정 지적이 이미 등록되어 있습니다.")
+        raise AppError(409, "DUPLICATE_REVISION_ISSUE", "같은 수정 요청이 이미 등록되어 있어요.")
     if await session.scalar(existing_issues.with_only_columns(func.count(RevisionIssue.id))) >= ISSUE_LIMIT:
-        raise AppError(409, "REVISION_ISSUE_LIMIT", "작업당 수정 지적은 최대 200개까지 등록할 수 있습니다.")
+        raise AppError(409, "REVISION_ISSUE_LIMIT", "작업당 수정 요청은 최대 200개까지 등록할 수 있어요.")
 
     issue = RevisionIssue(work_id=work_id, reviewer_id=current_member.id,
                           **data.model_dump(exclude={"expected_head_id"}))
@@ -148,7 +148,7 @@ async def update_issue(project: ProjectParticipantDep, current_member: CurrentMe
     issue = await session.scalar(select(RevisionIssue).where(
         RevisionIssue.work_id == work_id, RevisionIssue.id == issue_id))
     if not issue:
-        raise AppError.not_found("수정 지적")
+        raise AppError.not_found("수정 요청")
     actor = current_member.id
     validate_transition(issue, actor, data.action, data.revision, current_reviewer=work.reviewer_id,
                         transfer_allowed=actor in (project.leader_id, work.author_id, work.reviewer_id))
@@ -156,7 +156,7 @@ async def update_issue(project: ProjectParticipantDep, current_member: CurrentMe
     response = await work_event(session, work_id, issue.response_event_id) if issue.response_event_id else None
     if isinstance(data, Respond):
         if not await active_assignee(session, project, work, actor):
-            raise AppError.forbidden("현재 작업 담당자만 수정 결과를 등록할 수 있습니다.")
+            raise AppError.forbidden("현재 작업 담당자만 수정 결과를 등록할 수 있어요.")
         evidence = await work_event(session, work_id, data.response_event_id)
         validate_evidence(response or source, evidence, issue.owner_id)
         response = evidence
@@ -166,16 +166,16 @@ async def update_issue(project: ProjectParticipantDep, current_member: CurrentMe
     elif isinstance(data, TransferOwner):
         previous_owner = issue.owner_id
         if await active_assignee(session, project, work, previous_owner):
-            raise AppError(409, "REVISION_OWNER_ACTIVE", "기존 담당자가 아직 작업을 담당하고 있습니다.")
+            raise AppError(409, "REVISION_OWNER_ACTIVE", "기존 담당자가 아직 작업을 담당하고 있어요.")
         if not await active_assignee(session, project, work, data.owner_id):
-            raise AppError.bad_request("프로젝트에 참여 중인 작업 담당자를 선택하세요.")
+            raise AppError.bad_request("프로젝트에 참여 중인 작업 담당자를 선택해 주세요.")
         issue.owner_id = data.owner_id
         session.add(WorkEvent(work_id=work.id, actor_id=actor, kind="revision_owner_transferred",
                               body=f"{issue.id}: {previous_owner} → {issue.owner_id}"))
 
     if data.action == "reopen" and issue.required:
         if not await active_assignee(session, project, work, issue.owner_id):
-            raise AppError(409, "REVISION_OWNER_INACTIVE", "현재 담당자에게 새 수정 지적을 등록하세요.")
+            raise AppError(409, "REVISION_OWNER_INACTIVE", "현재 담당자에게 새 수정 요청을 등록해 주세요.")
         await guard_required_reopen(service, work, issue)
         await return_to_owner(service, work, issue, first_pending=not await service.has_pending_required(work.id))
     issue.status = TRANSITIONS[data.action][1]
@@ -188,9 +188,9 @@ async def update_issue(project: ProjectParticipantDep, current_member: CurrentMe
         await notify_request(session, work, issue, actor)
     else:
         kind, recipient, detail = (
-            ("revision_responded", work.reviewer_id, "담당자가 등록한 수정 결과를 확인하세요.")
+            ("revision_responded", work.reviewer_id, "담당자가 등록한 수정 결과를 확인해 주세요.")
             if isinstance(data, Respond) else
-            ("revision_resolved", issue.owner_id, "검토자가 수정 지적을 해결 처리했습니다.")
+            ("revision_resolved", issue.owner_id, "검토자가 수정 요청을 해결 처리했어요.")
         )
         if recipient is not None:
             await emit(session, kind, project_id=work.project_id, actor_id=actor,

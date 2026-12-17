@@ -22,7 +22,7 @@ router = APIRouter(prefix="/chat", tags=["Chat"])
     path="/projects/{project_id}/rooms",
     response_model=ApiResponse[list[ChatRoomOut]],
     summary="채팅방 목록 조회",
-    description="프로젝트 내에서 현재 회원이 참여 중인 채팅방 목록을 조회합니다.",
+    description="프로젝트 내에서 현재 회원이 참여 중인 채팅방 목록을 조회해요.",
 )
 async def list_rooms(
         service: ChatServiceDep,
@@ -42,7 +42,7 @@ async def list_rooms(
     path="/projects/{project_id}/rooms/direct",
     response_model=ApiResponse[ChatRoomOut],
     summary="1:1 채팅방 생성",
-    description="1:1 채팅방을 생성하거나 기존 방을 반환합니다.",
+    description="1:1 채팅방을 생성하거나 기존 방을 반환해요.",
 )
 async def create_direct_room(
         service: ChatServiceDep,
@@ -71,7 +71,7 @@ async def create_direct_room(
     path="/rooms/{room_id}/messages",
     response_model=ApiResponse[list[ChatMessageOut]],
     summary="채팅 이력 조회",
-    description="채팅방의 메시지 이력을 페이지네이션으로 조회합니다.",
+    description="채팅방의 메시지 이력을 페이지네이션으로 조회해요.",
 )
 async def get_messages(
         service: ChatServiceDep,
@@ -94,7 +94,7 @@ async def get_messages(
     path="/rooms/{room_id}",
     response_model=ApiResponse[None],
     summary="채팅방 삭제",
-    description="1:1 채팅방을 삭제합니다. 단체 채팅방은 삭제할 수 없습니다.",
+    description="1:1 채팅방을 삭제해요. 단체 채팅방은 삭제할 수 없어요.",
 )
 async def delete_room(
         service: ChatServiceDep,
@@ -118,7 +118,7 @@ async def delete_room(
     path="/rooms/{room_id}/read/{message_id}",
     response_model=ApiResponse[None],
     summary="채팅방 메시지 읽음 처리",
-    description="채팅방에서 특정 메시지를 가장 최근에 읽은 메시지로 처리합니다.",
+    description="채팅방에서 특정 메시지를 가장 최근에 읽은 메시지로 처리해요.",
 )
 async def mark_as_read(
         service: ChatServiceDep,

@@ -43,7 +43,7 @@ async def list_project_work_files(
     path="/me",
     response_model=ApiResponse[PageOut[WorkOut]],
     summary="내 작업 목록 조회",
-    description="기본은 작성한 작업입니다. all은 담당 작업과 내 검토 대기 건도 포함합니다. 기한 필터는 한국 날짜 양끝 포함입니다.",
+    description="기본은 작성한 작업이에요. all은 담당 작업과 내 검토 대기 건도 포함해요. 기한 필터는 한국 날짜 양끝 포함이에요.",
 )
 async def list_my_works(
         current_member: CurrentMemberDep,
@@ -86,7 +86,7 @@ async def list_my_works(
     path="",
     response_model=ApiResponse[PageOut[WorkOut]],
     summary="프로젝트 내 작업 목록 조회",
-    description="해당 프로젝트의 작업 목록을 조회합니다. 프로젝트 참여자만 가능합니다.",
+    description="해당 프로젝트의 작업 목록을 조회해요. 프로젝트 참여자만 가능해요.",
 )
 async def list_project_works(
         project: ProjectParticipantDep,
@@ -123,7 +123,7 @@ async def list_project_works(
     path="/stats",
     response_model=ApiResponse[dict[str, int]],
     summary="프로젝트 작업 통계",
-    description="특정 프로젝트의 작업 상태별 개수를 조회합니다. 프로젝트 참여자만 가능합니다.",
+    description="특정 프로젝트의 작업 상태별 개수를 조회해요. 프로젝트 참여자만 가능해요.",
 )
 async def get_project_work_stats(
         project: ProjectParticipantDep,
@@ -141,7 +141,7 @@ async def get_project_work_stats(
     response_model=ApiResponse[WorkOut],
     status_code=status.HTTP_201_CREATED,
     summary="작업 생성",
-    description="프로젝트 내에 작업을 생성합니다. 프로젝트 참여자만 가능합니다.",
+    description="프로젝트 내에 작업을 생성해요. 프로젝트 참여자만 가능해요.",
 )
 async def create_work(
         project: ProjectParticipantDep,
@@ -151,7 +151,7 @@ async def create_work(
 ):
     # 입력된 project_id가 경로의 project_id와 일치하는지 확인 (보안 강화)
     if data.project_id != project.id:
-        raise AppError.bad_request("경로의 프로젝트 ID와 요청 바디의 프로젝트 ID가 일치하지 않습니다.")
+        raise AppError.bad_request("경로의 프로젝트 ID와 요청 바디의 프로젝트 ID가 일치하지 않아요.")
 
     created = await service.create(
         actor_member_id=current_member.id,
@@ -167,7 +167,7 @@ async def create_work(
     path="/{work_id}",
     response_model=ApiResponse[WorkOut],
     summary="작업 단건 조회",
-    description="프로젝트 내의 특정 작업을 조회합니다.",
+    description="프로젝트 내의 특정 작업을 조회해요.",
 )
 async def get_project_work(
         project: ProjectParticipantDep,
@@ -187,7 +187,7 @@ async def get_project_work(
     path="/{work_id}",
     response_model=ApiResponse[WorkOut],
     summary="작업 정보 수정",
-    description="작성자는 작업을 수정하고 담당자는 상태만 변경할 수 있습니다."
+    description="작성자는 작업을 수정하고 담당자는 상태만 변경할 수 있어요."
 )
 async def update_project_work(
         project: ProjectParticipantDep,
@@ -212,7 +212,7 @@ async def update_project_work(
     path="/{work_id}",
     response_model=ApiResponse[None],
     summary="작업 삭제",
-    description="기존 작업을 삭제합니다. 본인 작업만 가능합니다.",
+    description="기존 작업을 삭제해요. 본인 작업만 가능해요.",
 )
 async def delete_project_work(
         project: ProjectParticipantDep,
@@ -237,7 +237,7 @@ async def delete_project_work(
     path="/{work_id}/restore",
     response_model=ApiResponse[WorkOut],
     summary="작업 복구",
-    description="soft delete 된 작업을 복구합니다. 본인 작업만 가능합니다."
+    description="soft delete 된 작업을 복구해요. 본인 작업만 가능해요."
 )
 async def restore_project_work(
         project: ProjectParticipantDep,

@@ -93,7 +93,7 @@ class CoordinationService:
     async def dependency(self, work_id: UUID, upstream_id: UUID, *, remove: bool):
         work = await self.work(work_id)
         if self.actor not in {self.project.leader_id, work.author_id, *work.assignee_ids}:
-            raise AppError.forbidden("작업 작성자, 담당자 또는 프로젝트 리더만 선행 작업을 변경할 수 있어요.")
+            raise AppError.forbidden("작업 작성자, 담당자 또는 프로젝트 리더만 먼저 끝낼 일을 변경할 수 있어요.")
         if remove:
             removed = await self.session.scalar(delete(WorkDependency).where(
                 WorkDependency.work_id == work_id, WorkDependency.upstream_id == upstream_id,

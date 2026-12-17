@@ -22,7 +22,7 @@ router = APIRouter(prefix="/skills", tags=["Skill"])
     "",
     response_model=ApiResponse[PageOut[SkillOut]],
     summary="스킬 목록 조회",
-    description="키워드, 페이지, 사이즈 조건으로 스킬 목록을 조회합니다.",
+    description="키워드, 페이지, 사이즈 조건으로 스킬 목록을 조회해요.",
 )
 async def list_skills(
     service: SkillServiceDep,
@@ -53,7 +53,7 @@ async def list_skills(
     "/{skill_id}",
     response_model=ApiResponse[SkillOut],
     summary="스킬 단건 조회",
-    description="skill ID에 해당하는 스킬의 상세 정보를 조회합니다.",
+    description="skill ID에 해당하는 스킬의 상세 정보를 조회해요.",
 )
 async def get_skill(
         service: SkillServiceDep,
@@ -72,7 +72,7 @@ async def get_skill(
     response_model=ApiResponse[SkillOut],
     status_code=status.HTTP_201_CREATED,
     summary="스킬 생성",
-    description="새로운 스킬을 생성합니다.",
+    description="새로운 스킬을 생성해요.",
 )
 async def create_skill(
     service: SkillServiceDep,
@@ -90,7 +90,7 @@ async def create_skill(
     "/{skill_id}",
     response_model=ApiResponse[SkillOut],
     summary="스킬 수정",
-    description="기존 스킬 정보를 부분 수정합니다.",
+    description="기존 스킬 정보를 부분 수정해요.",
 )
 async def update_skill(
     service: SkillServiceDep,
@@ -110,7 +110,7 @@ async def update_skill(
     "/{skill_id}",
     response_model=ApiResponse[None],
     summary="스킬 삭제",
-    description="기존 스킬을 삭제합니다. hard=true이면 완전 삭제, false이면 soft delete 처리합니다.",
+    description="기존 스킬을 삭제해요. hard=true이면 완전 삭제, false이면 soft delete 처리해요.",
 )
 async def delete_skill(
     service: SkillServiceDep,
@@ -128,7 +128,7 @@ async def delete_skill(
     "/{skill_id}/restore",
     response_model=ApiResponse[SkillOut],
     summary="스킬 복구",
-    description="soft delete 된 스킬을 복구합니다."
+    description="soft delete 된 스킬을 복구해요."
 )
 async def restore_skill(
         service: SkillServiceDep,

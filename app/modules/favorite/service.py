@@ -22,7 +22,7 @@ class FavoriteService:
     async def favorite(self, project_id: UUID, member_id: UUID, desired: bool | None = None) -> bool:
         await self.project_service.locked_project(project_id)
         if not await self.project_service.is_member(project_id, member_id):
-            raise AppError.forbidden("프로젝트 팀원만 고정할 수 있습니다.")
+            raise AppError.forbidden("프로젝트 팀원만 고정할 수 있어요.")
         current = await self.repository.get_by_project_member(project_id, member_id)
         # The legacy POST toggles; PUT explicitly sets a retry-safe value.
         enabled = current is None if desired is None else desired

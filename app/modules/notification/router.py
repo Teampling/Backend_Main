@@ -18,7 +18,7 @@ router = APIRouter(prefix="/notifications", tags=["Notification"])
     path="",
     response_model=ApiResponse[PageOut[NotificationOut]],
     summary="내 알림 목록 조회",
-    description="현재 로그인한 회원에게 온 알림 목록을 최신순으로 조회합니다.",
+    description="현재 로그인한 회원에게 온 알림 목록을 최신순으로 조회해요.",
 )
 async def list_my_notifications(
         current_member: CurrentMemberDep,
@@ -51,7 +51,7 @@ async def list_my_notifications(
     path="/count/unread",
     response_model=ApiResponse[UnreadCountOut],
     summary="안 읽은 알림 개수 조회",
-    description="현재 로그인한 회원의 안 읽은 알림 개수를 조회합니다.",
+    description="현재 로그인한 회원의 안 읽은 알림 개수를 조회해요.",
 )
 async def get_unread_count(
         current_member: CurrentMemberDep,
@@ -70,7 +70,7 @@ async def get_unread_count(
     path="/read/all",
     response_model=ApiResponse[None],
     summary="모든 알림 읽음 처리",
-    description="현재 로그인한 회원의 안 읽은 알림을 모두 읽음 처리합니다.",
+    description="현재 로그인한 회원의 안 읽은 알림을 모두 읽음 처리해요.",
 )
 async def mark_all_notifications_read(
         current_member: CurrentMemberDep,
@@ -87,7 +87,7 @@ async def mark_all_notifications_read(
     path="/read/one/{notification_id}",
     response_model=ApiResponse[None],
     summary="알림 읽음 처리",
-    description="현재 로그인한 회원의 특정 알림을 읽음 처리합니다.",
+    description="현재 로그인한 회원의 특정 알림을 읽음 처리해요.",
 )
 async def mark_notification_read(
         current_member: CurrentMemberDep,

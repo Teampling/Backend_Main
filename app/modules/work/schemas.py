@@ -32,14 +32,14 @@ class WorkInput(SQLModel):
     @classmethod
     def valid_date(cls, value):
         if value is None or not 2 <= value.year <= 9998:
-            raise PydanticCustomError("invalid_work", "날짜 범위를 확인하세요.")
+            raise PydanticCustomError("invalid_work", "날짜 범위를 확인해 주세요.")
         return value
 
     @field_validator("title", "detail", check_fields=False)
     @classmethod
     def valid_text(cls, text, info):
         if text is None or "\x00" in text or (info.field_name == "title" and not text.strip()):
-            raise PydanticCustomError("invalid_work", "유효한 내용을 입력하세요.")
+            raise PydanticCustomError("invalid_work", "유효한 내용을 입력해 주세요.")
         return text
 
 
@@ -64,7 +64,7 @@ class WorkCreateIn(WorkInput):
             self.start_date = timed_date(self.start_date, explicit)
             self.end_date = timed_date(self.end_date, explicit)
         if self.start_date > self.end_date:
-            raise PydanticCustomError("invalid_work", "시작일은 종료일보다 빨라야 합니다.")
+            raise PydanticCustomError("invalid_work", "시작일은 종료일보다 빨라야 해요.")
         return self
 
     model_config = {
@@ -72,7 +72,7 @@ class WorkCreateIn(WorkInput):
             "example": {
                 "project_id": "3e1672cf-8d99-4b1c-9b5e-9c3ece11b089",
                 "title": "작업1",
-                "detail": "작업1 입니다.",
+                "detail": "작업1 이에요.",
                 "start_date": "2026-02-02T00:00:00",
                 "end_date": "2026-02-07T23:59:59",
                 "state": "planned"
@@ -101,7 +101,7 @@ class WorkUpdateIn(WorkInput):
     @model_validator(mode="after")
     def validate_dates(self) -> "WorkUpdateIn":
         if not self.model_fields_set or any(getattr(self, k) is None for k in self.model_fields_set):
-            raise PydanticCustomError("invalid_work", "변경할 값을 입력하세요.")
+            raise PydanticCustomError("invalid_work", "변경할 값을 입력해 주세요.")
         for field in ("start_date", "end_date"):
             if field not in self.model_fields_set:
                 continue
@@ -113,7 +113,7 @@ class WorkUpdateIn(WorkInput):
             setattr(self, field, normalized)
         if self.start_date and self.end_date:
             if self.start_date > self.end_date:
-                raise PydanticCustomError("invalid_work", "시작일은 종료일보다 빨라야 합니다.")
+                raise PydanticCustomError("invalid_work", "시작일은 종료일보다 빨라야 해요.")
         return self
 
     model_config = {
@@ -156,7 +156,7 @@ class WorkOut(SQLModel):
                 "project_id": "3e1672cf-8d99-4b1c-9b5e-9c3ece11b089",
                 "author_id": "123e4567-e89b-12d3-a456-426614174000",
                 "title": "작업1",
-                "detail": "작업1 입니다.",
+                "detail": "작업1 이에요.",
                 "start_date": "2026-02-02T00:00:00",
                 "end_date": "2026-02-07T23:59:59",
                 "state": "planned",
@@ -184,15 +184,15 @@ class ActivityIn(SQLModel):
     @model_validator(mode="after")
     def validate_event(self):
         if (self.kind == "request") != (self.reviewer_id is not None):
-            raise PydanticCustomError("invalid_work", "검토 요청에만 검토자를 지정하세요.")
+            raise PydanticCustomError("invalid_work", "검토 요청에만 검토자를 지정해 주세요.")
         if (self.kind in ("approve", "changes")) != (self.review_request_id is not None):
-            raise PydanticCustomError("invalid_work", "검토 결정에는 검토 요청 ID가 필요합니다.")
+            raise PydanticCustomError("invalid_work", "검토 결정에는 검토 요청 ID가 필요해요.")
         if "expected_material" in self.model_fields_set and (self.kind != "request" or self.expected_material is None):
-            raise PydanticCustomError("invalid_work", "검토 요청에만 확인한 결과와 첨부 활동을 지정하세요.")
+            raise PydanticCustomError("invalid_work", "검토 요청에만 확인한 결과와 첨부 활동을 지정해 주세요.")
         if "\x00" in self.body or not (self.body or self.url or self.kind == "approve"):
-            raise PydanticCustomError("invalid_work", "내용 또는 링크가 필요합니다.")
+            raise PydanticCustomError("invalid_work", "내용 또는 링크가 필요해요.")
         if self.url and (self.url.username or self.url.password):
-            raise PydanticCustomError("invalid_work", "인증 정보가 포함된 URL은 사용할 수 없습니다.")
+            raise PydanticCustomError("invalid_work", "인증 정보가 포함된 URL은 사용할 수 없어요.")
         return self
 
 
@@ -219,7 +219,7 @@ class ChecklistItem(SQLModel):
     @classmethod
     def safe_text(cls, text):
         if "\x00" in text:
-            raise PydanticCustomError("invalid_work", "유효하지 않은 내용입니다.")
+            raise PydanticCustomError("invalid_work", "유효하지 않은 내용이에요.")
         return text
 
 
