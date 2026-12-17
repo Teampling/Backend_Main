@@ -26,7 +26,7 @@ class ChatRepository:
 
     async def get_rooms_by_project(self, project_id: UUID, member_id: UUID) -> list[ChatRoom]:
         """
-        특정 프로젝트 내에서 해당 멤버가 속한 채팅방 목록을 조회합니다.
+        특정 프로젝트 내에서 해당 멤버가 속한 채팅방 목록을 조회해요.
         """
         stmt = (
             select(ChatRoom)
@@ -45,7 +45,7 @@ class ChatRepository:
 
     async def get_direct_room(self, project_id: UUID, member_a: UUID, member_b: UUID) -> ChatRoom | None:
         """
-        프로젝트 내 두 멤버 간의 1:1 채팅방이 이미 존재하는지 확인합니다.
+        프로젝트 내 두 멤버 간의 1:1 채팅방이 이미 존재하는지 확인해요.
         """
         # 두 멤버가 모두 포함된 1:1 채팅방 조회
         stmt = (
@@ -66,7 +66,7 @@ class ChatRepository:
 
     async def get_group_room(self, project_id: UUID) -> ChatRoom | None:
         """
-        프로젝트의 단체 채팅방을 조회합니다.
+        프로젝트의 단체 채팅방을 조회해요.
         """
         stmt = (
             select(ChatRoom)
@@ -173,7 +173,7 @@ class ChatRepository:
         return result.scalar()
 
     async def get_last_messages(self, room_ids: list[UUID]) -> dict[UUID, ChatMessage]:
-        """여러 방의 마지막 메시지를 DISTINCT ON으로 한 번에 조회합니다."""
+        """여러 방의 마지막 메시지를 DISTINCT ON으로 한 번에 조회해요."""
         if not room_ids:
             return {}
         # DISTINCT ON (chat_room_id) + created_at DESC → 방별 가장 최근 메시지 1건
@@ -196,7 +196,7 @@ class ChatRepository:
         return result.scalar() is not None
 
     async def delete_room(self, room: ChatRoom) -> None:
-        """채팅방을 소프트 삭제합니다."""
+        """채팅방을 소프트 삭제해요."""
         room.is_deleted = True
         room.deleted_at = datetime.now(timezone.utc)
         self.session.add(room)

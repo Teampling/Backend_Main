@@ -28,14 +28,14 @@ class Condition(Input):
     @model_validator(mode="after")
     def validate_fields(self):
         if (self.work_id is None) != (self.event_id is None):
-            raise ValueError("작업과 결과를 함께 선택하세요.")
+            raise ValueError("작업과 결과를 함께 선택해 주세요.")
         if self.work_id and self.kind not in {"file", "link"}:
-            raise ValueError("파일과 링크 조건에만 작업 결과를 연결할 수 있습니다.")
+            raise ValueError("파일과 링크 조건에만 작업 결과를 연결할 수 있어요.")
         if self.kind != "file" and any((self.filename, self.format, self.max_bytes)):
-            raise ValueError("파일 조건에만 파일 규격을 지정할 수 있습니다.")
+            raise ValueError("파일 조건에만 파일 규격을 지정할 수 있어요.")
         if self.filename:
             if any(c in "/\\" or unicodedata.category(c).startswith("C") for c in self.filename):
-                raise ValueError("파일 이름을 확인하세요.")
+                raise ValueError("파일 이름을 확인해 주세요.")
             self.filename = unicodedata.normalize("NFC", self.filename)
         return self
 
@@ -52,9 +52,9 @@ class Plan(Input):
     @model_validator(mode="after")
     def unique_values(self):
         if self.submitter_id == self.backup_id:
-            raise ValueError("제출 담당자와 예비 담당자는 다른 팀원이어야 합니다.")
+            raise ValueError("제출 담당자와 예비 담당자는 다른 팀원이어야 해요.")
         if len({condition.id for condition in self.conditions}) != len(self.conditions):
-            raise ValueError("같은 조건이 중복되어 있습니다.")
+            raise ValueError("같은 조건이 중복되어 있어요.")
         return self
 
 

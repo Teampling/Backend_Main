@@ -25,12 +25,12 @@ async def get_project_participant(
     service: ProjectServiceDep,
 ) -> Project:
     """
-    현재 사용자가 프로젝트의 참여자(리더 또는 멤버)인지 확인합니다.
+    현재 사용자가 프로젝트의 참여자(리더 또는 멤버)인지 확인해요.
     (삭제된 프로젝트도 권한 확인이 가능하도록 include_deleted=True 설정)
     """
     project = await service.get(project_id, include_deleted=True)
     if not await service.is_member(project_id, current_member.id):
-        raise AppError.forbidden("해당 프로젝트의 참여자가 아닙니다.")
+        raise AppError.forbidden("해당 프로젝트의 참여자가 아니에요.")
     return project
 
 async def get_project_leader(
@@ -39,13 +39,13 @@ async def get_project_leader(
     service: ProjectServiceDep,
 ) -> Project:
     """
-    현재 사용자가 프로젝트의 리더인지 확인합니다.
+    현재 사용자가 프로젝트의 리더인지 확인해요.
     (삭제된 프로젝트도 권한 확인이 가능하도록 include_deleted=True 설정)
     """
     # Check the current leader under the same lock used by invitation responses.
     project = await service.locked_project(project_id, include_deleted=True)
     if project.leader_id != current_member.id:
-        raise AppError.forbidden("해당 프로젝트의 리더 권한이 필요합니다.")
+        raise AppError.forbidden("해당 프로젝트의 리더 권한이 필요해요.")
     return project
 
 ProjectParticipantDep = Annotated[Project, Depends(get_project_participant)]

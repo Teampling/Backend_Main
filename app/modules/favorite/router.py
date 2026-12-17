@@ -15,7 +15,7 @@ router = APIRouter(prefix="/favorite", tags=["Favorite"])
     path="/{project_id}",
     response_model=ApiResponse[FavoriteOut],
     summary="프로젝트 즐겨찾기",
-    description="특정 프로젝트를 즐겨찾기에 추가하거나 이미 존재하면 삭제합니다.",
+    description="특정 프로젝트를 즐겨찾기에 추가하거나 이미 존재하면 삭제해요.",
 )
 async def favorite_project(
     service: FavoriteServiceDep,

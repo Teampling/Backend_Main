@@ -23,7 +23,7 @@ class ProjectCreateIn(SQLModel):
                 "name": "팀플링",
                 "start_date": "2026-02-02",
                 "end_date": "2026-05-02",
-                "detail": "팀플링 프로젝트 입니다.",
+                "detail": "팀플링 프로젝트예요.",
             }
         }
     }
@@ -41,7 +41,7 @@ class ProjectUpdateIn(SQLModel):
                 "name": "팀플링",
                 "start_date": "2026-02-02",
                 "end_date": "2026-05-02",
-                "detail": "팀플링 프로젝트 입니다.",
+                "detail": "팀플링 프로젝트예요.",
             }
         }
     }
@@ -67,7 +67,7 @@ class ProjectOut(SQLModel):
                 "name": "팀플링",
                 "start_date": "2026-02-02",
                 "end_date": "2026-05-02",
-                "detail": "팀플링 프로젝트 입니다.",
+                "detail": "팀플링 프로젝트예요.",
                 "is_leader": True,
                 "is_member": True
             }

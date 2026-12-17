@@ -49,8 +49,8 @@ class NotificationOut(SQLModel):
             "example": {
                 "notification_id": "5f1672cf-8d99-4b1c-9b5e-9c3ece11b089",
                 "event_type": "notice_created",
-                "title": "새 공지가 등록되었습니다.",
-                "detail": "공지 상세 내용입니다.",
+                "title": "새 공지가 등록됐어요.",
+                "detail": "공지 상세 내용이에요.",
                 "target_type": 2,
                 "target_id": "3e1672cf-8d99-4b1c-9b5e-9c3ece11b089",
                 "is_read": False,

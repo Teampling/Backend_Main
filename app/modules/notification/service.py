@@ -46,7 +46,7 @@ class NotificationService:
     async def mark_read(self, member_id: UUID, notification_id: UUID) -> None:
         recipient = await self.repository.get_recipient(member_id, notification_id)
         if recipient is None:
-            raise AppError.not_found(f"[{notification_id}] 알림")
+            raise AppError.not_found("알림")
 
         if recipient.read_at is None:
             recipient.read_at = datetime.now(timezone.utc)

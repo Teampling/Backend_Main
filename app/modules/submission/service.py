@@ -17,7 +17,7 @@ from .schemas import Candidate, Check, Plan, Report, Status
 
 
 def stale() -> AppError:
-    return AppError(409, "STALE_SUBMISSION", "제출 정보나 작업 결과가 변경되었습니다. 새로고침 후 다시 확인하세요.")
+    return AppError(409, "STALE_SUBMISSION", "제출 정보나 작업 결과가 변경됐어요. 새로고침 후 다시 확인해 주세요.")
 
 
 async def load_evidence(session: AsyncSession, project_id: UUID, blocked: set[UUID]) -> dict[
@@ -168,7 +168,7 @@ class Submission:
             for member in active_members
         }
         if self.actor not in self.members:
-            raise AppError.forbidden("프로젝트 참여자만 제출 체크리스트를 이용할 수 있습니다.")
+            raise AppError.forbidden("프로젝트 참여자만 제출 체크리스트를 이용할 수 있어요.")
         self.row = await self.session.get(SubmissionPlan, project.id)
         ids = set(extra_work_ids)
         if self.row:
@@ -196,11 +196,11 @@ class Submission:
 
     def save(self, data: Plan, revision: int):
         if self.actor != self.leader:
-            raise AppError.forbidden("팀장만 제출 조건을 저장할 수 있습니다.")
+            raise AppError.forbidden("팀장만 제출 조건을 저장할 수 있어요.")
         if revision != (self.row.revision if self.row else 0):
             raise stale()
         if any(str(role) not in self.members for role in (data.submitter_id, data.backup_id) if role):
-            raise AppError.bad_request("현재 프로젝트 참여자를 제출 담당자로 선택하세요.")
+            raise AppError.bad_request("현재 프로젝트 참여자를 제출 담당자로 선택해 주세요.")
         plan = data.model_dump(mode="json")
         if self.row and self.row.plan == plan:
             return
@@ -211,7 +211,7 @@ class Submission:
             if item["event_id"] and previous.get(item["id"]) != selection:
                 entry = self.entries.get((item["work_id"], item["kind"]))
                 if not entry or entry[1].id != item["event_id"]:
-                    raise AppError.bad_request("현재 프로젝트의 최신 작업 결과를 선택하세요.")
+                    raise AppError.bad_request("현재 프로젝트의 최신 작업 결과를 선택해 주세요.")
         if self.row is None:
             self.row = SubmissionPlan(project_id=self.project_id, plan=plan)
             self.session.add(self.row)
@@ -228,7 +228,7 @@ class Submission:
         if not check.can_confirm:
             if check.issue not in {None, "confirmation"}:
                 raise stale()
-            raise AppError.forbidden("본인의 개별 조건이나 확인 가능한 팀 조건만 변경할 수 있습니다.")
+            raise AppError.forbidden("본인의 개별 조건이나 확인 가능한 팀 조건만 변경할 수 있어요.")
         if confirmed == check.confirmed_by_me:
             return
         values = evaluation.valid_confirmations
@@ -244,9 +244,9 @@ class Submission:
         if status.snapshot != token or not status.ready:
             raise stale()
         if status.report and status.report.current:
-            raise AppError(409, "SUBMISSION_REPORTED", "현재 체크리스트에 대한 제출 기록이 이미 있습니다.")
+            raise AppError(409, "SUBMISSION_REPORTED", "현재 체크리스트에 대한 제출 기록이 이미 있어요.")
         if not status.can_report:
-            raise AppError.forbidden("제출 담당자나 예비 담당자만 제출 결과를 기록할 수 있습니다.")
+            raise AppError.forbidden("제출 담당자나 예비 담당자만 제출 결과를 기록할 수 있어요.")
         self.row.report = {"snapshot": token, "actor_id": self.actor, "note": note,
                            "created_at": datetime.now(timezone.utc).isoformat()}
 

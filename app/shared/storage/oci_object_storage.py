@@ -54,11 +54,11 @@ class OCIObjectStorageClient:
             object_prefix: str,
     ) -> str:
         if not file.filename:
-            raise AppError.bad_request("업로드할 파일 이름이 없습니다.")
+            raise AppError.bad_request("업로드할 파일 이름이 없어요.")
 
         content_type = file.content_type or ""
         if content_type not in self.ALLOWED_CONTENT_TYPES:
-            raise AppError.bad_request("지원하지 않는 파일 형식입니다.")
+            raise AppError.bad_request("지원하지 않는 파일 형식이에요.")
 
         ext = Path(file.filename).suffix.lower()
         if not ext:
@@ -68,11 +68,11 @@ class OCIObjectStorageClient:
 
         data = await file.read()
         if not data:
-            raise AppError.bad_request("빈 파일은 업로드할 수 없습니다.")
+            raise AppError.bad_request("빈 파일은 업로드할 수 없어요.")
 
         max_size = 5 * 1024 * 1024
         if len(data) > max_size:
-            raise AppError.bad_request("이미지 크기는 5MB 이하여햐 합니다.")
+            raise AppError.bad_request("이미지 크기는 5MB 이하여야 해요.")
 
         stream = BytesIO(data)
 
@@ -105,14 +105,14 @@ class OCIObjectStorageClient:
             path = parsed.path
 
             if "/o/" not in path:
-                raise AppError.bad_request("잘못된 이미지 URL입니다.")
+                raise AppError.bad_request("잘못된 이미지 URL이에요.")
 
             object_name = path.split("/o/", 1)[1]
 
             return unquote(object_name)
 
         except Exception:
-            raise AppError.bad_request("잘못된 이미지 URL입니다.")
+            raise AppError.bad_request("잘못된 이미지 URL이에요.")
 
 def get_oci_object_storage_client() -> OCIObjectStorageClient:
     return OCIObjectStorageClient()

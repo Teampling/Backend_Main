@@ -37,13 +37,13 @@ class MemberService:
         member = await self.repository.get_by_id(member_id, include_deleted=include_deleted)
         if not member:
             #f"aaa{ddd}": 문자열 aaa 뒤에 변수 ddd의 값을 추가할 수 있는 기능
-            raise AppError.not_found(f"Member[{member_id}]")
+            raise AppError.not_found("회원")
         return member
 
     async def get_by_email(self, email: str, *, include_deleted: bool = False) -> Member:
         member = await self.repository.get_by_email(email, include_deleted=include_deleted)
         if not member:
-            raise AppError.not_found(f"해당 이메일[{email}]을 가진 회원")
+            raise AppError.not_found("회원")
         return member
 
     #list, count 서비스 부분
@@ -107,21 +107,21 @@ class MemberService:
         # 이미 가입된 이메일인지 먼저 체크
         existing = await self.repository.get_by_email(email)
         if existing:
-            raise AppError.bad_request(f"[{email}]은(는) 이미 존재하는 회원 이메일입니다.")
+            raise AppError.bad_request("이미 가입된 이메일이에요. 로그인해 주세요.")
 
         code = generate_verification_code()
         await send_verification_email(
             email=email,
             code=code,
             purpose="signup",
-            custom_message="팀플링 회원가입을 위한 인증 코드입니다."
+            custom_message="팀플링 회원가입을 위한 인증 코드예요."
         )
 
     # [2단계] 인증 코드 검증 및 '인증 완료' 증표 남기기
     async def confirm_signup_verification(self, email: str, code: str) -> None:
         is_valid = await verify_code(email, code, purpose="signup")
         if not is_valid:
-            raise AppError.bad_request("인증 코드가 틀렸거나 만료되었습니다.")
+            raise AppError.bad_request("인증 코드가 틀렸거나 만료됐어요.")
 
         # 인증 완료 증표를 Redis에 10분(600초)간 저장 (key: verify:signup_passed:{email})
         await redis_client.setex(f"verify:signup_passed:{email}", 600, "true")
@@ -131,11 +131,11 @@ class MemberService:
         # [3단계] 최종 회원가입 시 증표 확인
         passed = await redis_client.get(f"verify:signup_passed:{data.email}")
         if not passed:
-            raise AppError.bad_request("이메일 인증이 완료되지 않았거나 인증 시간이 만료되었습니다.")
+            raise AppError.bad_request("이메일 인증이 완료되지 않았거나 인증 시간이 만료됐어요.")
 
         existing = await self.repository.get_by_email(data.email) #회원이 이미 있는 경우 가입 불가능하게 하기 위한 작업
         if existing:
-            raise AppError.bad_request(f"[{data.email}]은(는) 이미 존재하는 회원 이메일입니다.")
+            raise AppError.bad_request("이미 가입된 이메일이에요. 로그인해 주세요.")
 
         #dto 타입으로 들어온 데이터를 DB에 넣기 위해 SqlModel에 쓰는 데이터 타입으로 변환
         #member = Member(**data.model_dump(mode="json")) #이대로 저장하면 데이터 안에 있는 password가 그대로 들어가서 보안 문제 생김
@@ -181,17 +181,17 @@ class MemberService:
                 except Exception:
                     logger.error(f"업로드 실패 후 이미지 롤백 삭제 실패: {profile_object_name}",exc_info=True)
             await self.session.rollback() #무결성을 위반한 데이터는 저장하지 않고 롤백.
-            raise AppError.bad_request(f"[{data.email}]은(는) 이미 존재하는 회원 이메일입니다.")
+            raise AppError.bad_request("이미 가입된 이메일이에요. 로그인해 주세요.")
 
     #멤버 수정 서비스(save)
     #여기서의 member_id는 수정을 원하는 회원 id인데 수정할 회원 id가 없으면 안되므로 이렇게 구현.
     async def update(self, target_member_id: UUID, actor: Member, data: MemberUpdateIn, profile_file: UploadFile | None = None) -> Member:
         if actor.role != MemberRole.ADMIN and actor.id != target_member_id:
-            raise AppError.forbidden("본인 정보만 수정할 수 있거나 관리자 권한이 필요합니다.")
+            raise AppError.forbidden("본인 정보만 수정할 수 있거나 관리자 권한이 필요해요.")
 
         member = await self.repository.get_by_id(target_member_id, include_deleted=False)
         if not member:
-            raise AppError.not_found(f"Member[{target_member_id}]")
+            raise AppError.not_found("회원")
 
         #exclude_unset: 코드 작성자가 해당 객체의 값을 지정할 때, 넣지 않은 값은 빼버리는 옵션
         patch = data.model_dump( #patch: 수정할 데이터
@@ -256,15 +256,15 @@ class MemberService:
                 except Exception:
                     logger.error(f"업로드 실패 후 이미지 롤백 삭제 실패: {profile_object_name}",exc_info=True)
             await self.session.rollback() #아까 했던 DB 작업 전부 취소
-            raise AppError.bad_request("요청하신 정보로 회원 정보를 수정할 수 없습니다.")
+            raise AppError.bad_request("요청하신 정보로 회원 정보를 수정할 수 없어요.")
 
     async def update_role(self, member_id: UUID, role: MemberRole) -> Member:
         """
-        관리자가 특정 회원의 권한을 수정합니다.
+        관리자가 특정 회원의 권한을 수정해요.
         """
         member = await self.repository.get_by_id(member_id, include_deleted=False)
         if not member:
-            raise AppError.not_found(f"Member[{member_id}]")
+            raise AppError.not_found("회원")
 
         member.role = role
 
@@ -282,7 +282,7 @@ class MemberService:
     async def delete(self, target_member_id: UUID, actor: Member, *, hard: bool = False) -> None:
         # 관리자가 아니면서 본인이 아닌 경우에만 차단
         if actor.role != MemberRole.ADMIN and actor.id != target_member_id:
-            raise AppError.forbidden("본인 정보만 삭제할 수 있거나 관리자 권한이 필요합니다.")
+            raise AppError.forbidden("본인 정보만 삭제할 수 있거나 관리자 권한이 필요해요.")
 
         #삭제된 것이든 아니든 다 가져옴
         #왜냐하면, hard delete 하려면 이미 삭제된 것도 찾아야 하기 때문에
@@ -292,12 +292,12 @@ class MemberService:
             if hard:
                 #삭제되지 않은 상태면 일단 한 번 막아보기
                 if not member.is_deleted:
-                    raise AppError.bad_request("삭제되지 않은 회원입니다.")
+                    raise AppError.bad_request("삭제되지 않은 회원이에요.")
                 await self.repository.hard_delete(member)
             else:
                 #이미 삭제된 경우 막기
                 if member.is_deleted:
-                    raise AppError.bad_request("이미 삭제된 회원입니다.")
+                    raise AppError.bad_request("이미 삭제된 회원이에요.")
                 await self.repository.soft_delete(member)
             await self.session.commit() #지금까지 작업 확정 저장
 
@@ -312,10 +312,10 @@ class MemberService:
         member = await self.repository.get_by_id(member_id, include_deleted=True)
         #DB에 없으면 끝(존재 여부 체크)
         if not member:
-            raise AppError.not_found(f"Member[{member_id}]")
+            raise AppError.not_found("회원")
         #삭제된 회원만 복구 가능(삭제 상태 체크)
         if not member.is_deleted:
-            raise AppError.bad_request(f"Member[{member_id}]님은 삭제된 상태가 아닙니다.")
+            raise AppError.bad_request("삭제된 상태가 아닌 회원이에요.")
 
         #복구 처리
         try:
@@ -332,7 +332,7 @@ class MemberService:
         #rollback 후 AppError
         except IntegrityError:
             await self.session.rollback()
-            raise AppError.bad_request("회원 복구 중 무결성 오류가 발생했습니다.")
+            raise AppError.bad_request("회원을 복구하지 못했어요. 잠시 후 다시 시도해 주세요.")
         #일반 Exception
         #모든 에러 안전하게 롤백
         except Exception:
@@ -345,14 +345,14 @@ class MemberService:
 
         #사용자가 없거나 soft_delete 된 상태면 로그인을 막아야 함.
         if not member or member.is_deleted:
-            raise AppError.unauthorized("이메일 또는 비밀번호가 일치하지 않습니다.")
+            raise AppError.unauthorized("이메일 또는 비밀번호가 일치하지 않아요.")
 
         #소셜 로그인 한 사용자는 password가 null이기 때문에 사용자들을 일반 로그인하지 못하게 한다.
         if not member.hashed_password:
-            raise AppError.unauthorized("소셜 로그인 계정입니다. 해당 서비스로 로그인 하세요.")
+            raise AppError.unauthorized("소셜 로그인 계정이에요. 해당 서비스로 로그인해 주세요.")
 
         if not verify_password(plain_password=password, hashed_password=member.hashed_password):
-            raise AppError.bad_request("비밀번호가 틀렸습니다.")
+            raise AppError.bad_request("비밀번호가 틀렸어요.")
 
         return {
             "access_token": create_access_token(data=str(member.id)),
@@ -367,25 +367,25 @@ class MemberService:
             token_type: str | None = payload.get("type")
 
             if member_id is None or token_type != "refresh":
-                raise AppError.unauthorized("유효하지 않은 refresh 토큰입니다.")
+                raise AppError.unauthorized("유효하지 않은 refresh 토큰이에요.")
 
             member = await self.get(UUID(member_id))
             if not member or member.is_deleted:
-                raise AppError.unauthorized("존재하지 않거나 삭제된 사용자입니다.")
+                raise AppError.unauthorized("존재하지 않거나 삭제된 사용자예요.")
 
             return {
                 "access_token": create_access_token(data=str(member.id)),
                 "refresh_token": create_refresh_token(data=str(member.id)),
             }
-        except ValueError as e:
-            raise AppError.unauthorized(str(e))
-        except Exception as e:
-            raise AppError.unauthorized(f"토큰 재발급 과정에서 오류가 발생했습니다.: {str(e)}")
+        except AppError:
+            raise
+        except Exception:
+            raise AppError.unauthorized("로그인이 만료됐어요. 다시 로그인해 주세요.")
 
     # [1단계] 비밀번호 재설정 요청: 인증 코드 발송
     async def request_password_reset(self, email: str) -> None:
         member = await self.repository.get_by_email(email)
-        # 보안상 이메일이 없어도 오류를 내지 않고 발송 완료 메시지만 띄우는 것이 일반적입니다.
+        # 보안상 이메일이 없어도 오류를 내지 않고 발송 완료 메시지만 띄우는 것이 일반적이에요.
         if not member:
             return
 
@@ -394,7 +394,7 @@ class MemberService:
             email=email,
             code=code,
             purpose="reset_password",
-            custom_message="비밀번호 재설정 인증 코드입니다."
+            custom_message="비밀번호 재설정 인증 코드예요."
         )
 
     # [2단계] 코드 검증 및 실제 비밀번호 변경
@@ -402,7 +402,7 @@ class MemberService:
         # 1. 코드 검증 (Redis 확인 및 성공 시 자동 삭제)
         is_valid = await verify_code(email, code, purpose="reset_password")
         if not is_valid:
-            raise AppError.bad_request("인증 코드가 틀렸거나 만료되었습니다.")
+            raise AppError.bad_request("인증 코드가 틀렸거나 만료됐어요.")
 
         # 2. 사용자 확인
         member = await self.repository.get_by_email(email)
@@ -417,4 +417,4 @@ class MemberService:
             await self.session.commit()
         except Exception:
             await self.session.rollback()
-            raise AppError.internal_server_error("비밀번호 변경 중 오류가 발생했습니다.")
+            raise AppError.internal_server_error("비밀번호 변경 중 오류가 발생했어요.")

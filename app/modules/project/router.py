@@ -21,7 +21,7 @@ router = APIRouter(prefix="/project", tags=["Project"])
     path="",
     response_model=ApiResponse[PageOut[ProjectOut]],
     summary="프로젝트 목록 조회",
-    description="키워드, 날짜 범위, 페이지, 사이즈 조건으로 프로젝트 목록을 조회합니다.",
+    description="키워드, 날짜 범위, 페이지, 사이즈 조건으로 프로젝트 목록을 조회해요.",
 )
 async def list_projects(
         service: ProjectServiceDep,
@@ -59,7 +59,7 @@ async def list_projects(
     path="/me",
     response_model=ApiResponse[PageOut[ProjectOut]],
     summary="내 프로젝트 목록 조회",
-    description="로그인한 사용자가 참여 중이거나 리더인 프로젝트 목록을 조회합니다.",
+    description="로그인한 사용자가 참여 중이거나 리더인 프로젝트 목록을 조회해요.",
 )
 async def list_my_projects(
         current_member: CurrentMemberDep,
@@ -90,7 +90,7 @@ async def list_my_projects(
     path="/{project_id}",
     response_model=ApiResponse[ProjectOut],
     summary="프로젝트 단건 조회",
-    description="project ID에 해당하는 프로젝트의 상세 정보를 조회합니다.",
+    description="project ID에 해당하는 프로젝트의 상세 정보를 조회해요.",
 )
 async def get_project(
         service: ProjectServiceDep,
@@ -112,7 +112,7 @@ async def get_project(
     response_model=ApiResponse[ProjectOut],
     status_code=status.HTTP_201_CREATED,
     summary="프로젝트 생성",
-    description="프로젝트 생성 기능입니다.",
+    description="프로젝트 생성 기능이에요.",
 )
 async def create_project(
         current_member: CurrentMemberDep,
@@ -133,7 +133,7 @@ async def create_project(
     path="/{project_id}",
     response_model=ApiResponse[ProjectOut],
     summary="프로젝트 정보 수정",
-    description="프로젝트 정보 수정 기능입니다."
+    description="프로젝트 정보 수정 기능이에요."
 )
 async def update_project(
         service: ProjectServiceDep,
@@ -154,7 +154,7 @@ async def update_project(
     path="/{project_id}",
     response_model=ApiResponse[None],
     summary="프로젝트 삭제",
-    description="기존 프로젝트를 삭제합니다. hard가 true면 완전 삭제, false면 soft delete 처리합니다.",
+    description="기존 프로젝트를 삭제해요. hard가 true면 완전 삭제, false면 soft delete 처리해요.",
 )
 async def delete_project(
         service: ProjectServiceDep,
@@ -175,7 +175,7 @@ async def delete_project(
     path="/{project_id}/restore",
     response_model=ApiResponse[ProjectOut],
     summary="프로젝트 복구",
-    description="삭제된 프로젝트를 복구합니다.",
+    description="삭제된 프로젝트를 복구해요.",
 )
 async def restore_project(
         service: ProjectServiceDep,
@@ -192,7 +192,7 @@ async def restore_project(
     path="/{project_id}/members",
     response_model=ApiResponse[list[ProjectMemberOut]],
     summary="프로젝트 멤버 목록 조회",
-    description="해당 프로젝트에 참여 중인 모든 멤버 목록을 조회합니다.",
+    description="해당 프로젝트에 참여 중인 모든 멤버 목록을 조회해요.",
 )
 async def list_project_members(
         service: ProjectServiceDep,
@@ -209,7 +209,7 @@ async def list_project_members(
     path="/{project_id}/invite",
     response_model=ApiResponse[ProjectInvitationOut],
     summary="프로젝트 멤버 초대",
-    description="이메일을 통해 프로젝트 멤버를 초대합니다.",
+    description="이메일을 통해 프로젝트 멤버를 초대해요.",
 )
 async def invite_project_member(
         service: ProjectServiceDep,
@@ -219,7 +219,7 @@ async def invite_project_member(
     invitation = await service.invite_member(project.id, data.member_id)
     return ApiResponse.success(
         code="PROJECT_MEMBER_INVITED",
-        message="초대장을 발송했습니다.",
+        message="초대장을 발송했어요.",
         data=ProjectInvitationOut.model_validate(invitation)
     )
 
@@ -227,7 +227,7 @@ async def invite_project_member(
     path="/invite/accept",
     response_model=ApiResponse[ProjectInvitationOut],
     summary="프로젝트 초대 수락",
-    description="전송된 토큰을 사용하여 프로젝트 초대를 수락합니다.",
+    description="전송된 토큰을 사용하여 프로젝트 초대를 수락해요.",
 )
 async def accept_project_invitation(
         service: ProjectServiceDep,
@@ -239,11 +239,11 @@ async def accept_project_invitation(
     response.headers["Cache-Control"] = "private, no-store"
     value = payload.token if payload else token
     if not value:
-        raise AppError.bad_request("초대 토큰이 필요합니다.")
+        raise AppError.bad_request("초대 토큰이 필요해요.")
     invitation = await service.answer_invitation(value, current_member.id, accept=True)
     return ApiResponse.success(
         code="PROJECT_INVITATION_ACCEPTED",
-        message="프로젝트 초대를 수락했습니다.",
+        message="프로젝트 초대를 수락했어요.",
         data=ProjectInvitationOut.model_validate(invitation)
     )
 
@@ -251,7 +251,7 @@ async def accept_project_invitation(
     path="/invite/decline",
     response_model=ApiResponse[ProjectInvitationOut],
     summary="프로젝트 초대 거절",
-    description="전송된 토큰을 사용하여 프로젝트 초대를 거절합니다.",
+    description="전송된 토큰을 사용하여 프로젝트 초대를 거절해요.",
 )
 async def decline_project_invitation(
         service: ProjectServiceDep,
@@ -263,11 +263,11 @@ async def decline_project_invitation(
     response.headers["Cache-Control"] = "private, no-store"
     value = payload.token if payload else token
     if not value:
-        raise AppError.bad_request("초대 토큰이 필요합니다.")
+        raise AppError.bad_request("초대 토큰이 필요해요.")
     invitation = await service.answer_invitation(value, current_member.id, accept=False)
     return ApiResponse.success(
         code="PROJECT_INVITATION_DECLINED",
-        message="프로젝트 초대를 거절했습니다.",
+        message="프로젝트 초대를 거절했어요.",
         data=ProjectInvitationOut.model_validate(invitation)
     )
 
@@ -275,7 +275,7 @@ async def decline_project_invitation(
     path="/{project_id}/members/{member_id}",
     response_model=ApiResponse[None],
     summary="프로젝트 멤버 퇴출",
-    description="프로젝트에서 특정 멤버를 퇴출시킵니다. 리더만 가능합니다.",
+    description="프로젝트에서 특정 멤버를 퇴출해요. 리더만 가능해요.",
 )
 async def remove_project_member(
         service: ProjectServiceDep,
@@ -285,7 +285,7 @@ async def remove_project_member(
     await service.remove_member(project.id, member_id)
     return ApiResponse.success(
         code="PROJECT_MEMBER_REMOVED",
-        message="멤버를 퇴출시켰습니다.",
+        message="멤버를 퇴출시켰어요.",
         data=None
     )
 
@@ -293,7 +293,7 @@ async def remove_project_member(
     path="/{project_id}/leave",
     response_model=ApiResponse[None],
     summary="프로젝트 자진 탈퇴",
-    description="참여 중인 프로젝트에서 자진 탈퇴합니다.",
+    description="참여 중인 프로젝트에서 자진 탈퇴해요.",
 )
 async def leave_project(
         service: ProjectServiceDep,
@@ -303,7 +303,7 @@ async def leave_project(
     await service.leave_project(project_id, current_member.id)
     return ApiResponse.success(
         code="PROJECT_LEFT",
-        message="프로젝트에서 탈퇴했습니다.",
+        message="프로젝트에서 탈퇴했어요.",
         data=None
     )
 
@@ -311,7 +311,7 @@ async def leave_project(
     path="/{project_id}/leader",
     response_model=ApiResponse[ProjectOut],
     summary="프로젝트 리더 위임",
-    description="현재 프로젝트 리더가 다른 프로젝트 멤버에게 리더 권한을 위임합니다.",
+    description="현재 프로젝트 리더가 다른 프로젝트 멤버에게 리더 권한을 위임해요.",
 )
 async def transfer_project_leadership(
     service: ProjectServiceDep,
@@ -330,7 +330,7 @@ async def transfer_project_leadership(
 
     return ApiResponse.success(
         code="PROJECT_LEADERSHIP_TRANSFERRED",
-        message="프로젝트 리더를 위임했습니다.",
+        message="프로젝트 리더를 위임했어요.",
         data=result,
     )
 

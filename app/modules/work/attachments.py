@@ -126,29 +126,29 @@ async def read_upload(request: Request) -> tuple[str, str, bytes]:
             yield chunk
 
     if request.headers.get("content-type", "").split(";")[0].lower() != "multipart/form-data":
-        raise AppError.bad_request("multipart/form-data 형식이 필요합니다.")
+        raise AppError.bad_request("multipart/form-data 형식이 필요해요.")
     try:
         form = await MultiPartParser(request.headers, limited(), max_files=1, max_fields=0).parse()
     except (MultiPartException, ValueError) as exc:
         if total > MAX_BODY:
-            raise AppError(413, "FILE_TOO_LARGE", "최대 10MiB까지 첨부할 수 있습니다.") from exc
-        raise AppError.bad_request("올바른 파일을 첨부하세요.") from exc
+            raise AppError(413, "FILE_TOO_LARGE", "최대 10MiB까지 첨부할 수 있어요.") from exc
+        raise AppError.bad_request("올바른 파일을 첨부해 주세요.") from exc
     try:
         file = form.get("file")
         if not isinstance(file, UploadFile):
-            raise AppError.bad_request("파일이 필요합니다.")
+            raise AppError.bad_request("파일이 필요해요.")
         filename = (file.filename or "").strip()
         mime = file.content_type or ""
         data = await file.read(MAX_BYTES + 1)
     finally:
         await form.close()
     if len(data) > MAX_BYTES:
-        raise AppError(413, "FILE_TOO_LARGE", "최대 10MiB까지 첨부할 수 있습니다.")
+        raise AppError(413, "FILE_TOO_LARGE", "최대 10MiB까지 첨부할 수 있어요.")
     if not 1 <= len(filename) <= 180 or any(c in "/\\" or unicodedata.category(c)[0] == "C" for c in filename):
-        raise AppError.bad_request("파일 이름을 확인하세요.")
+        raise AppError.bad_request("파일 이름을 확인해 주세요.")
     if (mime not in FORMATS or filename.rpartition(".")[2].lower() not in FORMATS[mime][0]
             or not await run_in_threadpool(FORMATS[mime][1], data)):
-        raise AppError(415, "UNSUPPORTED_FILE", "PNG, JPEG, WebP 이미지 또는 정적 PDF가 필요합니다.")
+        raise AppError(415, "UNSUPPORTED_FILE", "PNG, JPEG, WebP 이미지 또는 정적 PDF가 필요해요.")
     return filename, mime, data
 
 

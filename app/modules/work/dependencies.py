@@ -32,7 +32,7 @@ async def active_project(project_id: UUID, current_member: CurrentMemberDep, ses
             ProjectMember.project_id == project_id, ProjectMember.member_id == current_member.id
         ).with_for_update(read=True))
         if not member:
-            raise AppError.forbidden("해당 프로젝트의 참여자가 아닙니다.")
+            raise AppError.forbidden("해당 프로젝트의 참여자가 아니에요.")
     return project
 
 

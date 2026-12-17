@@ -20,5 +20,5 @@ async def notify_evidence_invalidated(session: AsyncSession, work: Work, actor: 
     recipients = [lead] if lead is not None else []
     recipients.extend(UUID(plan.plan[key]) for key in ("submitter_id", "backup_id") if plan.plan.get(key))
     await emit(session, "submission_invalidated", project_id=work.project_id, actor_id=actor,
-               recipients=recipients, title=work.title, detail="제출 조건에 연결된 작업 결과를 다시 확인하세요.",
+               recipients=recipients, title=work.title, detail="제출 조건에 연결된 작업 결과를 다시 확인해 주세요.",
                target_id=work.project_id)

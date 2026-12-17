@@ -121,7 +121,7 @@ class ProjectRepository:
 
     async def get_members_with_info(self, project_id: UUID) -> "list[tuple[Member, datetime]]":
         """
-        프로젝트 멤버 정보와 합류일을 함께 조회합니다.
+        프로젝트 멤버 정보와 합류일을 함께 조회해요.
         """
         stmt = (
             select(Member, ProjectMember.joined_at)
@@ -134,7 +134,7 @@ class ProjectRepository:
 
     async def get_member_ids(self, project_id: UUID, include_leader: bool = False) -> "list[UUID]":
         """
-        프로젝트 멤버의 ID 목록을 조회합니다.
+        프로젝트 멤버의 ID 목록을 조회해요.
         """
         project = await self.get_by_id(project_id)
         if not project:
@@ -149,7 +149,7 @@ class ProjectRepository:
 
     async def delete_member(self, project_id: UUID, member_id: UUID) -> None:
         """
-        프로젝트에서 멤버를 제거합니다.
+        프로젝트에서 멤버를 제거해요.
         """
         stmt = select(ProjectMember).where(
             ProjectMember.project_id == project_id,
@@ -204,7 +204,7 @@ class ProjectRepository:
 
     async def is_member(self, project_id: UUID, member_id: UUID) -> bool:
         """
-        사용자가 프로젝트의 리더이거나 멤버인지 확인합니다.
+        사용자가 프로젝트의 리더이거나 멤버인지 확인해요.
         """
         # 리더인지 확인
         project_stmt = select(Project).where(Project.id == project_id, Project.leader_id == member_id)
@@ -225,7 +225,7 @@ class ProjectRepository:
 
     async def soft_delete(self, project: Project) -> Project:
         """
-        프로젝트를 소프트 삭제하고 연관된 하위 리소스(공지, 할일 등)도 함께 소프트 삭제합니다.
+        프로젝트를 소프트 삭제하고 연관된 하위 리소스(공지, 할일 등)도 함께 소프트 삭제해요.
         """
         from sqlalchemy import update, inspect
         

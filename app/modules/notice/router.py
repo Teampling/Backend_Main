@@ -23,7 +23,7 @@ router = APIRouter(prefix="/project/{project_id}/notice", tags=["Notice"], depen
     path="",
     response_model=ApiResponse[PageOut[NoticeOut]],
     summary="프로젝트 공지 목록 조회",
-    description="해당 프로젝트의 공지 목록을 조회합니다. 프로젝트 참여자만 가능합니다.",
+    description="해당 프로젝트의 공지 목록을 조회해요. 프로젝트 참여자만 가능해요.",
 )
 async def list_project_notices(
         project: ProjectParticipantDep,
@@ -58,7 +58,7 @@ async def list_project_notices(
     response_model=ApiResponse[NoticeOut],
     status_code=status.HTTP_201_CREATED,
     summary="공지 생성",
-    description="프로젝트 내에 공지를 생성합니다. 프로젝트 리더만 가능합니다.",
+    description="프로젝트 내에 공지를 생성해요. 프로젝트 리더만 가능해요.",
 )
 async def create_notice(
         project: ProjectLeaderDep,
@@ -67,7 +67,7 @@ async def create_notice(
 ):
     # 입력된 project_id가 경로의 project_id와 일치하는지 확인 (보안 강화)
     if data.project_id != project.id:
-        raise AppError.bad_request("경로의 프로젝트 ID와 요청 바디의 프로젝트 ID가 일치하지 않습니다.")
+        raise AppError.bad_request("경로의 프로젝트 ID와 요청 바디의 프로젝트 ID가 일치하지 않아요.")
 
     created = await service.create(data=data, actor_id=project.leader_id)
     return ApiResponse.success(
@@ -80,7 +80,7 @@ async def create_notice(
     path="/{notice_id}",
     response_model=ApiResponse[NoticeOut],
     summary="공지 단건 조회",
-    description="프로젝트 내의 특정 공지를 조회합니다.",
+    description="프로젝트 내의 특정 공지를 조회해요.",
 )
 async def get_project_notice(
         project: ProjectParticipantDep,
@@ -105,7 +105,7 @@ async def get_project_notice(
     path="/{notice_id}",
     response_model=ApiResponse[NoticeOut],
     summary="공지 정보 수정",
-    description="기존 공지를 수정합니다. 프로젝트 리더만 가능합니다."
+    description="기존 공지를 수정해요. 프로젝트 리더만 가능해요."
 )
 async def update_project_notice(
         project: ProjectLeaderDep,
@@ -133,7 +133,7 @@ async def update_project_notice(
     path="/{notice_id}",
     response_model=ApiResponse[None],
     summary="공지 삭제",
-    description="기존 공지를 삭제합니다. 프로젝트 리더만 가능합니다.",
+    description="기존 공지를 삭제해요. 프로젝트 리더만 가능해요.",
 )
 async def delete_project_notice(
         project: ProjectLeaderDep,
@@ -160,7 +160,7 @@ async def delete_project_notice(
     path="/{notice_id}/restore",
     response_model=ApiResponse[NoticeOut],
     summary="공지 복구",
-    description="soft delete 된 공지를 복구합니다. 프로젝트 리더만 가능합니다."
+    description="soft delete 된 공지를 복구해요. 프로젝트 리더만 가능해요."
 )
 async def restore_project_notice(
         project: ProjectLeaderDep,

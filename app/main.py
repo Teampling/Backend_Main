@@ -1,17 +1,19 @@
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
-from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, ConfigDict
+from sqlalchemy import text
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import JSONResponse, FileResponse
+from starlette.responses import JSONResponse, RedirectResponse
 
 from app.core.config import settings
+from app.core.database import docker_engine
 from app.core.exception_handler import register_exception_handlers
-from app.core.exceptions import AppError
 from app.core.logger import setup_logging
 from app.core.middleware import RequestIdMiddleware
+from app.core.redis import redis_client
 from app.modules.notification.consumer import run_notification_consumer
 from app.modules.notification.outbox_relay import run_outbox_relay
 from app.shared.schemas import ApiResponse
@@ -37,6 +39,8 @@ from app.modules.resource.models import Resource
 from app.modules.work.models import Work
 from app.modules.chat.models import ChatRoom, ChatRoomMember, ChatMessage
 
+logger = logging.getLogger(__name__)
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -53,12 +57,40 @@ class HealthOut(BaseModel):
     status: str = Field(example="ok")
     app: str = Field(example="teampling-api")
     env: str = Field(example="dev")
+    dependencies: dict[str, str] = Field(default_factory=dict, example={"database": "ok", "redis": "ok"})
 
     model_config = ConfigDict(
         json_schema_extra={
-            "example": {"status": "ok", "app": "teampling-api", "env": "dev"}
+            "example": {
+                "status": "ok",
+                "app": "teampling-api",
+                "env": "dev",
+                "dependencies": {"database": "ok", "redis": "ok"},
+            }
         }
     )
+
+
+async def _check_database() -> str:
+    try:
+        async with asyncio.timeout(2):
+            async with docker_engine.connect() as conn:
+                await conn.execute(text("SELECT 1"))
+        return "ok"
+    except Exception:
+        logger.warning("health check: 데이터베이스 연결 실패", exc_info=True)
+        return "error"
+
+
+async def _check_redis() -> str:
+    try:
+        async with asyncio.timeout(2):
+            await redis_client.ping()
+        return "ok"
+    except Exception:
+        logger.warning("health check: Redis 연결 실패", exc_info=True)
+        return "error"
+
 
 def create_app() -> FastAPI:
     setup_logging()
@@ -81,20 +113,21 @@ def create_app() -> FastAPI:
     app.include_router(chat_router)
     app.include_router(notification_router)
 
-    # Static Files
-    app.mount("/static", StaticFiles(directory="app/static"), name="static")
-
-    @app.get("/")
+    # 예전 정적 화면은 제거했어요. 옛 링크로 들어오면 새 프론트엔드로 보내요.
+    @app.get("/", include_in_schema=False)
     async def read_index():
-        return FileResponse("app/static/index.html")
+        return RedirectResponse(url=settings.FRONTEND_URL.rstrip("/") + "/")
 
-    @app.get("/{page}.html")
+    @app.get("/{page}.html", include_in_schema=False)
     async def read_html(page: str):
-        return FileResponse(f"app/static/{page}.html")
+        return RedirectResponse(url=settings.FRONTEND_URL.rstrip("/") + "/")
 
-    @app.get("/project/invite/accept")
-    async def invite_accept_page():
-        return FileResponse("app/static/invite-accept.html")
+    @app.get("/project/invite/accept", include_in_schema=False)
+    async def invite_accept_page(token: str | None = None):
+        base = settings.FRONTEND_URL.rstrip("/")
+        if token:
+            return RedirectResponse(url=f"{base}/#invite/{token}")
+        return RedirectResponse(url=base + "/")
 
     # Middleware
     app.add_middleware(RequestIdMiddleware)
@@ -110,26 +143,26 @@ def create_app() -> FastAPI:
             allow_headers=["*"],
         )
 
-    # Exception handler
-    @app.exception_handler(AppError)
-    async def app_error_handler(_, exc: AppError):
-        return JSONResponse(status_code=exc.status_code, content=exc.detail)
-
     @app.get("/public/contact", response_model=ApiResponse[dict[str, str | None]])
     def public_contact():
         return ApiResponse(data={"email": settings.PUBLIC_CONTACT_EMAIL}, code="CONTACT_OK", message="서비스 문의")
 
     @app.get("/health", response_model=ApiResponse[HealthOut])
-    def health():
-        return ApiResponse(
+    async def health():
+        database, redis_status = await asyncio.gather(_check_database(), _check_redis())
+        dependencies = {"database": database, "redis": redis_status}
+        healthy = all(value == "ok" for value in dependencies.values())
+        body = ApiResponse(
             data=HealthOut(
-                status="ok",
+                status="ok" if healthy else "degraded",
                 app=settings.APP_NAME,
                 env=settings.APP_ENV,
+                dependencies=dependencies,
             ),
-            code="HEALTH_OK",
-            message="서비스 정상 동작 중",
+            code="HEALTH_OK" if healthy else "HEALTH_DEGRADED",
+            message="서비스가 정상 동작 중이에요." if healthy else "일부 연결에 문제가 있어요.",
         )
+        return JSONResponse(status_code=200 if healthy else 503, content=body.model_dump())
 
     return app
 

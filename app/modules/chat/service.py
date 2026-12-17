@@ -78,7 +78,7 @@ class ConnectionManager:
                     self.disconnect(room_id, connection)
 
     async def publish(self, room_id: UUID, message: dict):
-        """Redis 채널에 메시지를 발행합니다 (전체 서버 인스턴스로 확산)."""
+        """Redis 채널에 메시지를 발행해요 (전체 서버 인스턴스로 확산)."""
         await redis_client.publish(f"chat:{room_id}", json.dumps(message))
 
     async def publish_project(self, project_id: UUID, message: dict):
@@ -174,7 +174,7 @@ class ChatService:
         self.repository = repository
 
     async def get_or_create_group_room(self, project_id: UUID) -> ChatRoom:
-        """프로젝트의 단체 채팅방을 조회하거나 없으면 생성합니다."""
+        """프로젝트의 단체 채팅방을 조회하거나 없으면 생성해요."""
         room = await self.repository.get_group_room(project_id)
         if not room:
             room = ChatRoom(
@@ -186,15 +186,15 @@ class ChatService:
         return room
 
     async def get_or_create_direct_room(self, project_id: UUID, member_a: UUID, member_b: UUID) -> ChatRoom:
-        """두 멤버 간의 1:1 채팅방을 조회하거나 없으면 생성합니다."""
+        """두 멤버 간의 1:1 채팅방을 조회하거나 없으면 생성해요."""
         if member_a == member_b:
-            raise AppError.bad_request("자기 자신과는 대화할 수 없습니다.")
+            raise AppError.bad_request("자기 자신과는 대화할 수 없어요.")
         await self.repository.lock_project(project_id)
         if not await self.repository.is_project_participant(project_id, member_a, lock=True):
-            raise AppError.forbidden("프로젝트 참여자가 아닙니다.")
+            raise AppError.forbidden("프로젝트 참여자가 아니에요.")
         participants = await ProjectRepository(self.session).get_member_ids(project_id, include_leader=True)
         if member_b not in participants:
-            raise AppError.bad_request("프로젝트 참여자만 채팅에 초대할 수 있습니다.")
+            raise AppError.bad_request("프로젝트 참여자만 채팅에 초대할 수 있어요.")
 
         room = await self.repository.get_direct_room(project_id, member_a, member_b)
         if not room:
@@ -211,7 +211,7 @@ class ChatService:
         return await self.repository.get_room_by_id(room_id)
 
     async def send_message(self, room_id: UUID, sender_id: UUID, content: str) -> ChatMessage:
-        """메시지를 DB에 저장하고 반환합니다."""
+        """메시지를 DB에 저장하고 반환해요."""
         await self._require_room_for_write(room_id, sender_id)
 
         message = ChatMessage(
@@ -228,10 +228,10 @@ class ChatService:
     async def get_history(self, room_id: UUID, member_id: UUID, limit: int = 50, offset: int = 0,
                           *, q: str | None = None, around_id: UUID | None = None):
         if not await self.repository.can_access_room(room_id, member_id):
-            raise AppError.forbidden("채팅방 멤버가 아닙니다.")
+            raise AppError.forbidden("채팅방 멤버가 아니에요.")
         if around_id:
             if q or offset:
-                raise AppError.bad_request("원문 조회와 검색을 함께 사용할 수 없습니다.")
+                raise AppError.bad_request("원문 조회와 검색을 함께 사용할 수 없어요.")
             context = await self.repository.message_context(room_id, around_id, limit)
             if not context:
                 raise AppError.not_found("메시지")
@@ -239,10 +239,10 @@ class ChatService:
         return await self.repository.get_messages(room_id, limit, offset, q=q)
 
     async def list_rooms(self, project_id: UUID, member_id: UUID) -> list[ChatRoomOut]:
-        """참여 중인 채팅방 목록을 조회합니다."""
+        """참여 중인 채팅방 목록을 조회해요."""
         await self.repository.lock_project(project_id)
         if not await self.repository.is_project_participant(project_id, member_id, lock=True):
-            raise AppError.forbidden("프로젝트 참여자가 아닙니다.")
+            raise AppError.forbidden("프로젝트 참여자가 아니에요.")
         group_room = await self.get_or_create_group_room(project_id)
 
         if not await self.repository.is_room_member(group_room.id, member_id):
@@ -267,13 +267,13 @@ class ChatService:
         return result
 
     async def delete_room(self, room_id: UUID, member_id: UUID):
-        """채팅방을 삭제합니다."""
+        """채팅방을 삭제해요."""
         if not await self.repository.get_room_by_id(room_id):
             raise AppError.not_found("채팅방")
         room = await self._require_room_for_write(room_id, member_id)
 
         if room.type == ChatRoomType.GROUP:
-            raise AppError.bad_request("단체 채팅방은 삭제할 수 없습니다.")
+            raise AppError.bad_request("단체 채팅방은 삭제할 수 없어요.")
 
         await self.repository.delete_room(room)
         await self.session.commit()
@@ -291,5 +291,5 @@ class ChatService:
     async def _require_room_for_write(self, room_id: UUID, member_id: UUID) -> ChatRoom:
         room = await self.repository.lock_room_for_member(room_id, member_id)
         if room is None:
-            raise AppError.forbidden("채팅방 멤버가 아닙니다.")
+            raise AppError.forbidden("채팅방 멤버가 아니에요.")
         return room

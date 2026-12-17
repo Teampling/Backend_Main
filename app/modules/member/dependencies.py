@@ -36,25 +36,27 @@ async def get_current_member(
         payload = decode_token(token) #decode_token: 복호화
         member_id: str | None = payload.get("sub")
         if member_id is None:
-            raise AppError.unauthorized("유효하지 않은 토큰입니다.")
+            raise AppError.unauthorized("유효하지 않은 토큰이에요.")
 
         if payload.get("type") != "access":
-            raise AppError.unauthorized("엑세스 토큰이 아닙니다.")
+            raise AppError.unauthorized("액세스 토큰이 아니에요.")
 
         member = await service.get(UUID(member_id), include_deleted=True)
 
         if member is None:
-            raise AppError.unauthorized("존재하지 않는 사용자입니다.")
+            raise AppError.unauthorized("존재하지 않는 사용자예요.")
 
         if member.is_deleted:
-            raise AppError.unauthorized("삭제된 사용자입니다.")
+            raise AppError.unauthorized("삭제된 사용자예요.")
 
         return member
 
-    except ValueError as e:
-        raise AppError.unauthorized(str(e))
-    except Exception as e:
-        raise AppError.unauthorized(f"인증 과정에서 오류가 발생했습니다.: {str(e)}")
+    except AppError:
+        raise
+    except ValueError:
+        raise AppError.unauthorized("유효하지 않은 토큰이에요. 다시 로그인해 주세요.")
+    except Exception:
+        raise AppError.unauthorized("인증에 실패했어요. 다시 로그인해 주세요.")
 
 async def get_optional_current_member(
         service: MemberServiceDep,
@@ -81,7 +83,7 @@ async def get_current_admin(
     현재 로그인한 사용자가 관리자인지 확인하는 의존성 주입 함수
     """
     if current_member.role != MemberRole.ADMIN:
-        raise AppError.forbidden("관리자 권한이 필요합니다.")
+        raise AppError.forbidden("관리자 권한이 필요해요.")
     return current_member
 
 AdminMemberDep = Annotated[Member, Depends(get_current_admin)]

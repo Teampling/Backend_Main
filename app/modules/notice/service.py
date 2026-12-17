@@ -123,11 +123,11 @@ class NoticeService:
         try:
             if hard:
                 if not notice.is_deleted:
-                    raise AppError.bad_request("삭제되지 않은 공지입니다.")
+                    raise AppError.bad_request("삭제되지 않은 공지예요.")
                 await self.repository.hard_delete(notice)
             else:
                 if notice.is_deleted:
-                    raise AppError.bad_request("이미 삭제된 공지입니다.")
+                    raise AppError.bad_request("이미 삭제된 공지예요.")
                 await self.repository.soft_delete(notice)
             await self.session.commit()
         except Exception:
@@ -138,7 +138,7 @@ class NoticeService:
         notice = await self.get(target_notice_id, include_deleted=True)
 
         if not notice.is_deleted:
-            raise AppError.bad_request("삭제되지 않은 공지는 복구할 수 없습니다.")
+            raise AppError.bad_request("삭제되지 않은 공지는 복구할 수 없어요.")
 
         notice.is_deleted = False
         notice.deleted_at = None
@@ -175,9 +175,9 @@ class NoticeService:
     async def acknowledge(self, project_id: UUID, notice_id: UUID, member_id: UUID, content_revision: int):
         notice = await self.lock_project_notice(project_id, notice_id)
         if content_revision != notice.content_revision:
-            raise AppError(409, "NOTICE_CHANGED", "공지 내용이 바뀌었습니다. 다시 확인해 주세요.")
+            raise AppError(409, "NOTICE_CHANGED", "공지 내용이 바뀌었어요. 다시 확인해 주세요.")
         if not notice.requires_ack:
-            raise AppError.bad_request("확인이 필요한 공지가 아닙니다.")
+            raise AppError.bad_request("확인이 필요한 공지가 아니에요.")
         await self.session.execute(insert(NoticeReceipt).values(
             notice_id=notice_id, member_id=member_id, acknowledged_at=datetime.now(timezone.utc)
         ).on_conflict_do_nothing())
@@ -188,10 +188,10 @@ class NoticeService:
     async def remind(self, project_id: UUID, notice_id: UUID, leader_id: UUID) -> int:
         notice = await self.lock_project_notice(project_id, notice_id)
         if not notice.requires_ack:
-            raise AppError.bad_request("확인이 필요한 공지가 아닙니다.")
+            raise AppError.bad_request("확인이 필요한 공지가 아니에요.")
         now = datetime.now(timezone.utc)
         if notice.reminded_at and now < notice.reminded_at + timedelta(minutes=10):
-            raise AppError(429, "NOTICE_COOLDOWN", "다시 알리기는 10분에 한 번 가능합니다.")
+            raise AppError(429, "NOTICE_COOLDOWN", "다시 알리기는 10분에 한 번 가능해요.")
         seen = set(await self.session.scalars(select(NoticeReceipt.member_id).where(
             NoticeReceipt.notice_id == notice_id
         )))

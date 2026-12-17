@@ -49,7 +49,7 @@ class WorkRepository:
             Work.project_id == project_id, Work.source_message_id == message_id
         ).with_for_update())
         if existing and existing.is_deleted:
-            raise AppError(409, "WORK_DELETED", "휴지통에 있는 작업입니다.")
+            raise AppError(409, "WORK_DELETED", "휴지통에 있는 작업이에요.")
         return existing
 
     async def set_assignees(self, work_id: UUID, member_ids: list[UUID]) -> None:

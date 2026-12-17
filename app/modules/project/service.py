@@ -34,7 +34,7 @@ class ProjectService:
     async def get(self, project_id: UUID, *, include_deleted: bool = False) -> Project:
         project = await self.repository.get_by_id(project_id, include_deleted=include_deleted)
         if not project:
-            raise AppError.not_found(f"Project[{project_id}]")
+            raise AppError.not_found("프로젝트")
         return project
 
     async def present(self, projects: list[Project], member_id: UUID | None) -> list[ProjectOut]:
@@ -70,7 +70,7 @@ class ProjectService:
 
         except IntegrityError:
             await self.session.rollback()
-            raise AppError.bad_request(f"[{project.name}]은(는) 이미 존재하는 프로젝트입니다.")
+            raise AppError.bad_request("이미 있는 프로젝트 이름이에요.")
 
     async def list(
         self,
@@ -117,7 +117,7 @@ class ProjectService:
     async def update(self, project_id: UUID, data: ProjectUpdateIn) -> Project:
         project = await self.get(project_id, include_deleted=False)
         if not project:
-            raise AppError.not_found(f"Project[{project_id}]")
+            raise AppError.not_found("프로젝트")
 
         patch = data.model_dump(
             exclude_unset=True,
@@ -134,25 +134,25 @@ class ProjectService:
 
         except IntegrityError:
             await self.session.rollback()
-            raise AppError.bad_request(f"[{project.name}] 수정 중 오류가 발생했습니다.")
+            raise AppError.bad_request("프로젝트를 수정하지 못했어요. 잠시 후 다시 시도해 주세요.")
 
     async def delete(self, project_id: UUID, *, hard: bool = False) -> None:
         project = await self.get(project_id, include_deleted=True)
         if not project:
-            raise AppError.not_found(f"Project[{project_id}]")
+            raise AppError.not_found("프로젝트")
 
         member_count = await self.repository.get_member_count(project_id)
         if member_count > 0:
-            raise AppError.bad_request("나를 제외한 팀원이 남아있는 프로젝트는 삭제할 수 없습니다. 모든 팀원을 내보낸 후 삭제해주세요.")
+            raise AppError.bad_request("나를 제외한 팀원이 남아있는 프로젝트는 삭제할 수 없어요. 모든 팀원을 내보낸 후 삭제해 주세요.")
 
         try:
             if hard:
                 if not project.is_deleted:
-                    raise AppError.bad_request("삭제되지 않은 프로젝트입니다.")
+                    raise AppError.bad_request("삭제되지 않은 프로젝트예요.")
                 await self.repository.hard_delete(project)
             else:
                 if project.is_deleted:
-                    raise AppError.bad_request("이미 삭제된 프로젝트입니다.")
+                    raise AppError.bad_request("이미 삭제된 프로젝트예요.")
                 await self.repository.soft_delete(project)
             await self.session.commit()
 
@@ -163,9 +163,9 @@ class ProjectService:
     async def restore(self, project_id: UUID) -> Project:
         project = await self.repository.lock(project_id)
         if not project:
-            raise AppError.not_found(f"Project[{project_id}]")
+            raise AppError.not_found("프로젝트")
         if not project.is_deleted:
-            raise AppError.bad_request(f"Project[{project_id}]프로젝트는 삭제된 상태가 아닙니다.")
+            raise AppError.bad_request("삭제된 상태가 아닌 프로젝트예요.")
 
         try:
             await self.repository.cancel_pending(project_id)
@@ -179,7 +179,7 @@ class ProjectService:
 
         except IntegrityError:
             await self.session.rollback()
-            raise AppError.bad_request("프로젝트 복구 중 무결성 오류가 발생했습니다.")
+            raise AppError.bad_request("프로젝트를 복구하지 못했어요. 잠시 후 다시 시도해 주세요.")
 
         except Exception:
             await self.session.rollback()
@@ -187,7 +187,7 @@ class ProjectService:
 
     async def list_members(self, project_id: UUID) -> "list[dict[str, Any]]":
         """
-        프로젝트 멤버 목록을 조회합니다.
+        프로젝트 멤버 목록을 조회해요.
         """
         project = await self.get(project_id)
         members_info = await self.repository.get_members_with_info(project_id)
@@ -232,7 +232,7 @@ class ProjectService:
             raise AppError.not_found("초대")
         status = invitation_status(invitation, datetime.now(timezone.utc))
         if status != InvitationStatus.PENDING and not (resend and status == InvitationStatus.EXPIRED):
-            raise AppError(409, "INVITATION_CLOSED", "이미 처리된 초대입니다.")
+            raise AppError(409, "INVITATION_CLOSED", "이미 처리된 초대예요.")
         if resend:
             return await self.invite_member(project_id, invitation.member_id, previous=invitation)
         invitation.status = InvitationStatus.CANCELLED
@@ -249,17 +249,17 @@ class ProjectService:
         if not invitee:
             raise AppError.not_found("회원")
         if await self.is_member(project_id, member_id):
-            raise AppError.bad_request("이미 프로젝트의 멤버입니다.")
+            raise AppError.bad_request("이미 프로젝트의 멤버예요.")
         history = await self.repository.invitation_history(project_id, member_id)
         now = datetime.now(timezone.utc)
         if previous is None and any(
             invitation_status(item, now) == InvitationStatus.PENDING for item, _, _ in history
         ):
-            raise AppError(409, "INVITATION_PENDING", "대기 중인 초대가 있습니다. 초대 목록에서 재전송하세요.")
+            raise AppError(409, "INVITATION_PENDING", "대기 중인 초대가 있어요. 초대 목록에서 재전송해 주세요.")
         if history:
             last = history[0][0]
             if (last.sent_at or last.created_at) + RESEND_INTERVAL > now:
-                raise AppError(429, "INVITATION_THROTTLED", "마지막 초대에서 1분 후 다시 보낼 수 있습니다.")
+                raise AppError(429, "INVITATION_THROTTLED", "마지막 초대에서 1분 후 다시 보낼 수 있어요.")
 
         if previous is not None:
             # Supersede legacy duplicates while the project lock is held.
@@ -277,7 +277,7 @@ class ProjectService:
         recipient = invitee.email
         invite_url = f"{settings.FRONTEND_URL.rstrip('/')}/#invite/{invitation.token}"
         subject = f"[Teampling] {project.name} 프로젝트 초대"
-        body = f"{project.name} 프로젝트에 초대되었습니다. 7일 안에 초대를 확인하세요.\n{invite_url}"
+        body = f"{project.name} 프로젝트에 초대됐어요. 7일 안에 초대를 확인해 주세요.\n{invite_url}"
         NotificationEvents.project_invited(
             self.session, invitation_id=invitation.id, project_id=project_id,
             sent_at=invitation.sent_at, project_name=project.name, recipient_ids=[member_id],
@@ -300,7 +300,7 @@ class ProjectService:
         if not invitation or not project or project.is_deleted:
             raise AppError.not_found("유효한 초대")
         if invitation_status(invitation, datetime.now(timezone.utc)) == InvitationStatus.EXPIRED:
-            raise AppError(410, "INVITATION_EXPIRED", "만료된 초대입니다. 팀장에게 다시 초대를 요청하세요.")
+            raise AppError(410, "INVITATION_EXPIRED", "만료된 초대예요. 팀장에게 다시 초대를 요청해 주세요.")
         joined = await self.is_member(project.id, member_id)
         if invitation.status != InvitationStatus.PENDING and not (
             preview and joined and invitation.status == InvitationStatus.ACCEPTED
@@ -330,11 +330,11 @@ class ProjectService:
 
     async def remove_member(self, project_id: UUID, member_id: UUID) -> None:
         """
-        멤버를 프로젝트에서 퇴출합니다.
+        멤버를 프로젝트에서 퇴출해요.
         """
         project = await self.locked_project(project_id)
         if member_id == project.leader_id:
-            raise AppError.bad_request("리더는 자신을 퇴출할 수 없습니다.")
+            raise AppError.bad_request("리더는 자신을 퇴출할 수 없어요.")
         
         await self.repository.delete_member(project_id, member_id)
         await self.repository.cancel_pending(project_id, member_id)
@@ -351,7 +351,7 @@ class ProjectService:
         """Leaving changes membership only; even a sole leader must explicitly delete."""
         project = await self.locked_project(project_id)
         if member_id == project.leader_id:
-            raise AppError(409, "LEADER_CANNOT_LEAVE", "팀장을 위임하거나, 혼자 남았다면 설정에서 프로젝트를 삭제하세요.")
+            raise AppError(409, "LEADER_CANNOT_LEAVE", "팀장을 위임하거나, 혼자 남았다면 설정에서 프로젝트를 삭제해 주세요.")
         await self.repository.delete_member(project_id, member_id)
         await self.repository.cancel_pending(project_id, member_id)
         await self.session.commit()
@@ -364,17 +364,17 @@ class ProjectService:
     ) -> Project:
         project = await self.locked_project(project_id)
         if project.leader_id != actor_member_id:
-            raise AppError.forbidden("해당 프로젝트의 리더 권한이 필요합니다.")
+            raise AppError.forbidden("해당 프로젝트의 리더 권한이 필요해요.")
         if actor_member_id == new_leader_member_id:
-            raise AppError.bad_request("본인에게 리더 권한을 위임할 수 없습니다.")
+            raise AppError.bad_request("본인에게 리더 권한을 위임할 수 없어요.")
 
         new_leader = await self.member_repository.get_by_id(new_leader_member_id)
         if not new_leader:
-            raise AppError.not_found(f"회원[{new_leader_member_id}]")
+            raise AppError.not_found("새 팀장 회원")
 
         incoming = await self.session.get(ProjectMember, (project_id, new_leader_member_id), populate_existing=True)
         if incoming is None:
-            raise AppError.bad_request("새 리더는 현재 프로젝트 멤버여야 합니다.")
+            raise AppError.bad_request("새 리더는 현재 프로젝트 멤버여야 해요.")
 
         try:
             # Move the epochs with their owners, without changing the leader-only row layout.
@@ -398,7 +398,7 @@ class ProjectService:
 
         except IntegrityError:
             await self.session.rollback()
-            raise AppError.bad_request("리더 권한 위임 중 무결성 오류가 발생했습니다.")
+            raise AppError.bad_request("리더 권한 위임 중 저장 중 문제가 생겼어요. 잠시 후 다시 시도해 주세요.")
 
         except Exception:
             await self.session.rollback()
