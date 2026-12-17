@@ -223,13 +223,14 @@ class ChecklistItem(SQLModel):
         return text
 
 
+class ChecklistOut(ChecklistItem):
+    id: UUID
+
+
 class ChecklistIn(SQLModel):
     model_config = {"extra": "forbid"}
     items: list[ChecklistItem] = Field(max_length=100)
-
-
-class ChecklistOut(ChecklistItem):
-    id: UUID
+    expected_items: list[ChecklistOut] | None = Field(default=None, max_length=100)
 
 
 class ActivityOut(SQLModel):

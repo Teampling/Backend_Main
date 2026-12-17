@@ -111,9 +111,10 @@ FORMATS = {
     "image/png": (("png",), png), "image/jpeg": (("jpg", "jpeg"), jpeg),
     "image/webp": (("webp",), webp), "application/pdf": (("pdf",), pdf),
 }
+IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
 
 
-async def read_upload(request: Request) -> tuple[str, str, bytes]:
+async def read_upload(request: Request, *, images_only: bool = False) -> tuple[str, str, bytes]:
     # Bound the actual multipart stream (including chunked transfers) before spooling.
     total = 0
 
@@ -146,17 +147,23 @@ async def read_upload(request: Request) -> tuple[str, str, bytes]:
         raise AppError(413, "FILE_TOO_LARGE", "최대 10MiB까지 첨부할 수 있어요.")
     if not 1 <= len(filename) <= 180 or any(c in "/\\" or unicodedata.category(c)[0] == "C" for c in filename):
         raise AppError.bad_request("파일 이름을 확인해 주세요.")
-    if (mime not in FORMATS or filename.rpartition(".")[2].lower() not in FORMATS[mime][0]
+    allowed = IMAGE_FORMATS if images_only else FORMATS
+    if (mime not in allowed or filename.rpartition(".")[2].lower() not in FORMATS[mime][0]
             or not await run_in_threadpool(FORMATS[mime][1], data)):
-        raise AppError(415, "UNSUPPORTED_FILE", "PNG, JPEG, WebP 이미지 또는 정적 PDF가 필요해요.")
+        message = "PNG, JPEG, WebP 이미지가 필요해요." if images_only else "PNG, JPEG, WebP 이미지 또는 정적 PDF가 필요해요."
+        raise AppError(415, "UNSUPPORTED_FILE", message)
     return filename, mime, data
 
 
 THUMBNAIL_MAX_BYTES = 120_000
-IMAGE_FORMATS = {"image/png": "PNG", "image/jpeg": "JPEG", "image/webp": "WEBP"}
 
 
 def make_thumbnail(mime: str, data: bytes) -> bytes | None:
+    return render_image(mime, data, edges=(512, 384, 256, 128), max_bytes=THUMBNAIL_MAX_BYTES)
+
+
+def render_image(mime: str, data: bytes, *, edges: tuple[int, ...], max_bytes: int) -> bytes | None:
+    """Decode a static image and return only a bounded, metadata-free JPEG."""
     image_format = IMAGE_FORMATS.get(mime)
     if image_format is None or len(data) > MAX_BYTES or not FORMATS[mime][1](data):
         return None
@@ -165,15 +172,15 @@ def make_thumbnail(mime: str, data: bytes) -> bytes | None:
         with Image.open(BytesIO(data), formats=[image_format]) as image:
             if not dimensions(*image.size) or getattr(image, "is_animated", False):
                 return None
-            image.thumbnail((512, 512), Image.Resampling.LANCZOS)
+            image.thumbnail((edges[0], edges[0]), Image.Resampling.LANCZOS)
             oriented = ImageOps.exif_transpose(image).convert("RGBA")
             background = Image.new("RGB", oriented.size, "white")
             background.paste(oriented, mask=oriented.getchannel("A"))
-        for edge in (512, 384, 256, 128):
+        for edge in edges:
             background.thumbnail((edge, edge), Image.Resampling.LANCZOS)
             output = BytesIO()
             background.save(output, format="JPEG", quality=80)
-            if output.tell() <= THUMBNAIL_MAX_BYTES:
+            if output.tell() <= max_bytes:
                 return output.getvalue()
     except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
         return None

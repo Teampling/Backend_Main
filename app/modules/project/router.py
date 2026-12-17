@@ -2,7 +2,8 @@ from uuid import UUID
 from datetime import datetime
 from typing import Annotated
 
-from fastapi import APIRouter, Path, Query, Response, status
+from fastapi import APIRouter, Path, Query, Request, Response, status
+from starlette.concurrency import run_in_threadpool
 
 from app.modules.favorite.dependencies import FavoriteServiceDep
 from app.modules.favorite.schemas import FavoriteIn, FavoriteOut
@@ -11,8 +12,9 @@ from app.modules.project.dependencies import ProjectServiceDep, ProjectLeaderDep
 from app.core.exceptions import AppError
 from app.modules.project.schemas import (
     InvitationPreview, InvitationPreviewIn, InvitationRecord, ProjectOut, ProjectCreateIn, ProjectUpdateIn,
-    ProjectMemberOut, ProjectInviteIn, ProjectInvitationOut, ProjectTransferLeaderIn
+    ProjectCoverOut, ProjectMemberOut, ProjectInviteIn, ProjectInvitationOut, ProjectTransferLeaderIn
 )
+from app.modules.work.attachments import MULTIPART, private_response, read_upload, render_image
 from app.shared.schemas import ApiResponse, PageOut
 
 router = APIRouter(prefix="/project", tags=["Project"])
@@ -333,6 +335,37 @@ async def transfer_project_leadership(
         message="프로젝트 리더를 위임했어요.",
         data=result,
     )
+
+
+@router.put(
+    "/{project_id}/cover", response_model=ApiResponse[ProjectCoverOut], openapi_extra=MULTIPART,
+    summary="프로젝트 커버 등록·교체", description="리더만 PNG, JPEG, WebP 이미지(최대 10MiB)를 올릴 수 있어요.",
+)
+async def upload_project_cover(
+    project_id: UUID, request: Request, current_member: CurrentMemberDep, service: ProjectServiceDep,
+):
+    # Don't hold the project lock while waiting for the client or decoding the image.
+    await service.require_cover_leader(project_id, current_member.id, lock=False)
+    _, mime, data = await read_upload(request, images_only=True)
+    rendered = await run_in_threadpool(
+        render_image, mime, data, edges=(1600, 1280, 960, 640), max_bytes=1024 * 1024,
+    )
+    if rendered is None:
+        raise AppError(415, "UNSUPPORTED_FILE", "PNG, JPEG, WebP 이미지가 필요해요.")
+    cover_id = await service.set_cover(project_id, current_member.id, rendered)
+    return ApiResponse.success(ProjectCoverOut(cover_id=cover_id))
+
+
+@router.delete("/{project_id}/cover", response_model=ApiResponse[ProjectCoverOut])
+async def delete_project_cover(project_id: UUID, current_member: CurrentMemberDep, service: ProjectServiceDep):
+    await service.set_cover(project_id, current_member.id, None)
+    return ApiResponse.success(ProjectCoverOut(cover_id=None))
+
+
+@router.get("/{project_id}/cover", response_class=Response, responses={200: {"content": {"image/jpeg": {}}}})
+async def get_project_cover(project_id: UUID, current_member: CurrentMemberDep, service: ProjectServiceDep):
+    data = await service.get_cover(project_id, current_member.id)
+    return private_response("cover.jpg", "image/jpeg", data)
 
 
 @router.put("/{project_id}/favorite", response_model=ApiResponse[FavoriteOut])

@@ -1,14 +1,13 @@
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import func, update
+from sqlalchemy import delete, func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
 from app.modules.favorite.models import Favorite
 from app.modules.member.models import Member
-from app.modules.project.models import Project, ProjectInvitation
-from app.modules.project.models import ProjectMember
+from app.modules.project.models import Project, ProjectCover, ProjectInvitation, ProjectMember
 from app.modules.work.models import Work
 from app.shared.enums import InvitationStatus, WorkState
 
@@ -28,6 +27,34 @@ class ProjectRepository:
         # Serialize role changes, membership, invitations, pins and deletion per project.
         return await self.session.scalar(select(Project).where(Project.id == project_id)
                                          .with_for_update().execution_options(populate_existing=True))
+
+    async def delete_cover(self, project_id: UUID) -> None:
+        await self.session.execute(delete(ProjectCover).where(ProjectCover.project_id == project_id))
+
+    @staticmethod
+    def _visible_cover(member_id: UUID):
+        # Authorize in the same snapshot as the cover read, even during a removal.
+        joined = select(ProjectMember.project_id).where(
+            ProjectMember.project_id == Project.id, ProjectMember.member_id == member_id,
+        ).exists()
+        return select(Project.id).where(
+            Project.id == ProjectCover.project_id, Project.is_deleted == False,
+            (Project.leader_id == member_id) | joined,
+        ).exists()
+
+    async def cover_ids(self, project_ids: list[UUID], member_id: UUID) -> dict[UUID, UUID]:
+        if not project_ids:
+            return {}
+        stmt = select(ProjectCover.project_id, ProjectCover.id).where(
+            ProjectCover.project_id.in_(project_ids), self._visible_cover(member_id),
+        )
+        return dict((await self.session.execute(stmt)).all())
+
+    async def cover_data(self, project_id: UUID, member_id: UUID) -> bytes | None:
+        stmt = select(ProjectCover.data).where(
+            ProjectCover.project_id == project_id, self._visible_cover(member_id),
+        )
+        return await self.session.scalar(stmt)
 
     async def next_deadlines(self, project_ids: list[UUID]) -> dict[UUID, datetime]:
         if not project_ids:
