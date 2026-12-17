@@ -15,6 +15,15 @@ if TYPE_CHECKING:
     from app.modules.work.models import Work
     from app.modules.favorite.models import Favorite
 
+
+class ProjectCover(SQLModel, table=True):
+    __tablename__ = "project_covers"
+
+    project_id: UUID = Field(foreign_key="projects.id", ondelete="CASCADE", primary_key=True)
+    id: UUID = Field(default_factory=uuid4)
+    data: bytes
+
+
 class ProjectMember(SQLModel, table=True):
     __tablename__ = "project_members"
 

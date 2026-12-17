@@ -46,7 +46,13 @@ class ProjectUpdateIn(SQLModel):
         }
     }
 
+
+class ProjectCoverOut(SQLModel):
+    cover_id: UUID | None
+
+
 class ProjectOut(SQLModel):
+    cover_id: UUID | None = None
     favorite: bool = False
     next_due: datetime | None = None
     id: UUID = Field(description="프로젝트 ID")

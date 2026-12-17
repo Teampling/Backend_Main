@@ -9,7 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.exceptions import AppError
 from app.modules.member.repository import MemberRepository
-from app.modules.project.models import Project, ProjectInvitation, ProjectMember, invitation_status
+from app.modules.project.models import Project, ProjectCover, ProjectInvitation, ProjectMember, invitation_status
 from app.modules.project.repository import ProjectRepository
 from app.modules.project.schemas import InvitationPreview, InvitationRecord, ProjectCreateIn, ProjectOut, ProjectUpdateIn
 from app.modules.notification.events import NotificationEvents
@@ -45,8 +45,11 @@ class ProjectService:
                 item.is_leader = item.leader_id == member_id
                 item.is_member = item.is_leader or item.id in joined
                 item.favorite = item.is_member and item.id in pinned
-            deadlines = await self.repository.next_deadlines([item.id for item in items if item.is_member])
+            member_projects = [item.id for item in items if item.is_member]
+            deadlines = await self.repository.next_deadlines(member_projects)
+            covers = await self.repository.cover_ids(member_projects, member_id)
             for item in items:
+                item.cover_id = covers.get(item.id)
                 item.next_due = deadlines.get(item.id)
         return items
 
@@ -55,6 +58,30 @@ class ProjectService:
         if not project or (project.is_deleted and not include_deleted):
             raise AppError.not_found("프로젝트")
         return project
+
+    async def get_cover(self, project_id: UUID, member_id: UUID) -> bytes:
+        data = await self.repository.cover_data(project_id, member_id)
+        if data is None:
+            if not await self.is_member(project_id, member_id):
+                raise AppError.forbidden("해당 프로젝트의 참여자가 아니에요.")
+            raise AppError.not_found("프로젝트 커버")
+        return data
+
+    async def require_cover_leader(self, project_id: UUID, member_id: UUID, *, lock: bool) -> None:
+        project = await self.locked_project(project_id) if lock else await self.get(project_id)
+        if project.leader_id != member_id:
+            raise AppError.forbidden("해당 프로젝트의 리더 권한이 필요해요.")
+
+    async def set_cover(self, project_id: UUID, member_id: UUID, data: bytes | None) -> UUID | None:
+        await self.require_cover_leader(project_id, member_id, lock=True)
+        await self.repository.delete_cover(project_id)
+        cover_id = None
+        if data is not None:
+            cover = ProjectCover(project_id=project_id, data=data)
+            cover_id = cover.id
+            self.session.add(cover)
+        await self.session.commit()
+        return cover_id
 
     async def create(self, actor_member_id: UUID, data: ProjectCreateIn) -> Project:
         project = Project(

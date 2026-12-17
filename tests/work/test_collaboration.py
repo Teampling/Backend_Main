@@ -71,18 +71,42 @@ async def team(session, engine):
                               ids={k: str(v) for k, v in ids.items()}, members=members)
 
 
-async def test_only_assignee_can_patch_state_without_plan_access(team):
+async def test_assignee_can_edit_plan_but_not_reassign_or_delete(team):
     call = team.call
+    changes = dict(title="updated", detail="instructions", state="doing", all_day=False,
+                   start_date="2026-12-15T11:30:00+09:00", end_date="2026-12-16T17:40:00+09:00")
     for role in ("peer", "lead", "outsider"):
-        assert (await call(role, "PATCH", json={"state": "doing"})).status_code == 403
-    for patch in ({"title": "x"}, {"assignee_ids": []}, {"detail": ""}, {"all_day": True}):
-        assert (await call("worker", "PATCH", json={**patch, "state": "done"})).status_code == 403
-    result = await call("worker", "PATCH", json={"state": "doing"})
+        for patch in ({"state": "doing"}, changes):
+            assert (await call(role, "PATCH", json=patch)).status_code == 403
+    for ids in ([], [team.ids["worker"]], [team.ids["peer"]]):
+        assert (await call("worker", "PATCH", json={**changes, "assignee_ids": ids})).status_code == 403
+    assert (await call("author")).json()["data"]["title"] == "draft"
+    result = await call("worker", "PATCH", json=changes)
     assert result.status_code == 200, result.text
-    assert result.json()["data"]["state"] == "doing"
+    saved = (await call("author")).json()["data"]
+    assert saved.items() >= dict(title="updated", detail="instructions", state="doing", all_day=False,
+                                 author_id=team.ids["author"], assignee_ids=[team.ids["worker"]]).items()
+    assert saved["start_date"].startswith("2026-12-15T02:30:00")
+    assert saved["end_date"].startswith("2026-12-16T08:40:00")
+    assert (await call("worker", "PATCH", json={"all_day": True})).json()["data"]["all_day"]
     assert (await call("worker", "DELETE")).status_code == 403
     assert (await call("author", "PATCH", json={"title": "revise", "assignee_ids": []})).json()["data"]["assignee_ids"] == []
-    assert (await call("worker", "PATCH", json={"state": "done"})).status_code == 403
+    for patch in ({"state": "done"}, changes):
+        assert (await call("worker", "PATCH", json=patch)).status_code == 403
+    assert (await call("worker", "PUT", "/checklist", json={"items": []})).status_code == 403
+
+
+async def test_assignee_plan_change_invalidates_approval_before_completion(team):
+    assert (await event(team, "worker", "result", "v1")).is_success
+    request = (await event(team, "worker", "request", reviewer_id=team.ids["peer"])).json()["data"]
+    assert (await event(team, "peer", "approve", "", review_request_id=request["id"])).is_success
+    combined = await team.call("worker", "PATCH", json={"title": "v2", "state": "done"})
+    assert combined.status_code == 409 and combined.json()["code"] == "REVIEW_REQUIRED"
+    assert (await team.call("author")).json()["data"]["title"] == "draft"
+    assert (await team.call("worker", "PATCH", json={"state": "done"})).is_success
+    changed = (await team.call("worker", "PATCH", json={"title": "v2"})).json()["data"]
+    assert (changed["state"], changed["review_status"]) == ("doing", "changes")
+    assert (await team.call("worker", "PATCH", json={"state": "done"})).status_code == 409
 
 
 async def test_archived_project_is_inaccessible_even_to_lead(team, session):
@@ -280,27 +304,53 @@ async def test_decision_rejects_superseded_request_for_same_reviewer_and_version
     assert [row["version"] for row in activity["events"] if row["kind"] == "approve"] == [1]
 
 
-async def test_checklist_creator_edits_assignee_ticks_only(team):
+@pytest.mark.parametrize("editor", ["author", "worker"])
+async def test_contributor_manages_checklist_without_bypassing_review(team, editor):
     async def save(role, *items):
         return await team.call(role, "PUT", "/checklist", json={"items": list(items)})
 
     a = {"text": "draft", "done": False}
     b = {"text": "publish", "done": False}
-    assert (await save("worker", a)).status_code == 403
-    assert (await save("author", dict(a, text="  "))).status_code == 422
-    assert (await save("author", *([a] * 101))).status_code == 422
-    assert (await save("author", a, b)).is_success
-    assert (await save("peer", a, b)).status_code == 403
-    assert (await save("worker", b, a)).status_code == 403
+    assert (await save(editor, dict(a, text="  "))).status_code == 422
+    assert (await save(editor, *([a] * 101))).status_code == 422
+    assert (await save(editor, a)).is_success
+    assert (await save(editor, a, b)).is_success
+    for role in ("peer", "lead", "outsider"):
+        assert (await save(role, a, b)).status_code == 403
     assert (await event(team, "worker", "result", "검토할 결과")).is_success
     assert (await event(team, "worker", "request", reviewer_id=team.ids["peer"])).is_success
     before = (await team.call("worker", suffix="/activity")).json()["data"]["checklist"]
-    assert (await save("worker", dict(a, done=True), b)).is_success
+    assert (await save(editor, dict(a, done=True), b)).is_success
     after = (await team.call("worker", suffix="/activity")).json()["data"]["checklist"]
     assert after[0] == dict(before[0], done=True) and before[1] == after[1]
     summary = (await team.call("peer")).json()["data"]
     assert summary["checklist_done"] == 1 and summary["checklist_total"] == 2
     assert summary["review_status"] == "changes"
+    assert (await team.call(editor, "PATCH", json={"state": "done"})).status_code == 409
+    renamed = {"text": "revised draft", "done": True}
+    assert (await save(editor, renamed, b)).is_success
+    assert (await save(editor, renamed)).is_success
+    final = (await team.call("peer", suffix="/activity")).json()["data"]["checklist"]
+    assert len(final) == 1 and final[0].items() >= renamed.items()
+    assert (await save(editor)).is_success
+    summary = (await team.call("peer")).json()["data"]
+    assert summary["checklist_done"] == summary["checklist_total"] == 0
+
+
+async def test_stale_checklist_edit_cannot_undo_another_contributors_toggle(team):
+    path = "/checklist"
+    a = {"text": "draft", "done": False}
+    initial = await team.call("worker", "PUT", path, json={"items": [a]})
+    snapshot = initial.json()["data"]
+    checked = await team.call("author", "PUT", path, json={"items": [dict(a, done=True)]})
+    stale = await team.call("worker", "PUT", path, json={"expected_items": snapshot, "items": [dict(a, text="new")]})
+    assert stale.status_code == 409 and stale.json()["code"] == "STALE_CHECKLIST"
+    current = (await team.call("worker", suffix="/activity")).json()["data"]["checklist"]
+    assert current == checked.json()["data"]
+    retry = await team.call("worker", "PUT", path, json={
+        "expected_items": current, "items": [{"text": "new", "done": True}],
+    })
+    assert retry.is_success and retry.json()["data"][0]["done"]
 
 
 async def test_handover_only_to_current_leader_after_departure(team, session):
@@ -411,6 +461,8 @@ async def test_inactive_assignments_have_no_write_permission(team, session):
     assignment = await session.get(WorkAssignee, (team.task.id, team.members["worker"].id))
     assignment.is_deleted = True
     await session.commit()
+    assert (await team.call("worker", "PATCH", json={"title": "changed"})).status_code == 403
+    assert (await team.call("worker", "PUT", "/checklist", json={"items": []})).status_code == 403
     assert (await team.call("worker", "PATCH", json={"state": "done"})).status_code == 403
     assert (await event(team, "worker", "result")).status_code == 403
     assert (await team.call("author")).json()["data"]["assignee_ids"] == []

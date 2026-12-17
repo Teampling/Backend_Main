@@ -187,7 +187,7 @@ async def get_project_work(
     path="/{work_id}",
     response_model=ApiResponse[WorkOut],
     summary="작업 정보 수정",
-    description="작성자는 작업을 수정하고 담당자는 상태만 변경할 수 있어요."
+    description="작성자와 담당자는 작업을 수정할 수 있고, 담당자 배정은 작성자만 할 수 있어요."
 )
 async def update_project_work(
         project: ProjectParticipantDep,

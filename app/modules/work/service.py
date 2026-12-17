@@ -107,10 +107,10 @@ class WorkService:
     async def update(self, project_id: UUID, target_work_id: UUID, actor_member_id: UUID, data: WorkUpdateIn) -> Work:
         work = await self.get(target_work_id, project_id=project_id, lock=True)
 
+        self.require_contributor(work, actor_member_id)
         patch = data.calendar_patch(work.all_day)
-        if actor_member_id != work.author_id:
-            if set(patch) != {"state"} or actor_member_id not in work.assignee_ids:
-                raise AppError.forbidden("담당자는 작업 상태만 변경할 수 있어요.")
+        if actor_member_id != work.author_id and "assignee_ids" in patch:
+            raise AppError.forbidden("담당자 배정은 작성자만 할 수 있어요.")
         new_assignee_ids = patch.pop("assignee_ids", None)
         if new_assignee_ids is not None:
             await self.validate_assignees(work.project_id, new_assignee_ids)
@@ -367,8 +367,9 @@ class WorkService:
         self.require_contributor(work, actor)
         row = await self.session.get(WorkChecklist, work_id)
         old = row.items if row else []
-        if work.author_id != actor and [v["text"] for v in old] != [v.text for v in data.items]:
-            raise AppError.forbidden("담당자는 체크 상태만 변경할 수 있어요.")
+        # A different contributor may have saved after the client's preflight read.
+        if data.expected_items is not None and [item.model_dump(mode="json") for item in data.expected_items] != old:
+            raise AppError(409, "STALE_CHECKLIST", "체크리스트가 바뀌었어요. 최신 항목을 확인하세요.")
         items = []
         for idx, item in enumerate(data.items):
             same = idx < len(old) and old[idx]["text"] == item.text
