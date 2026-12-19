@@ -106,8 +106,9 @@ class TokenOut(SQLModel):
     )
 
 #refreshToken 요청용 dto
+# 기존 클라이언트를 위해 본문 토큰도 선택적으로 받고, 본문에 없으면 HttpOnly 쿠키를 사용해요.
 class RefreshTokenIn(SQLModel):
-    refresh_token: str = Field(description="리프레시 토큰 (JWT)")
+    refresh_token: str | None = Field(default=None, description="리프레시 토큰 (JWT). 본문에 없으면 HttpOnly 쿠키를 사용해요.")
 
     model_config = {
         "json_schema_extra": {

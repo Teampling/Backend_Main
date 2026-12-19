@@ -2,10 +2,16 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Path, Query, Depends, status, UploadFile
+from fastapi import APIRouter, Body, Path, Query, Depends, Request, Response, status, UploadFile
 from fastapi.params import File
 from fastapi.security import OAuth2PasswordRequestForm
 
+from app.core.exceptions import AppError
+from app.modules.member.cookies import (
+    REFRESH_TOKEN_COOKIE,
+    set_refresh_token_cookie,
+    clear_refresh_token_cookie,
+)
 from app.modules.member.dependencies import CurrentMemberDep, MemberServiceDep, AdminMemberDep
 from app.modules.member.schemas import (
     MemberCreateIn, MemberOut, MemberUpdateIn, TokenOut, RefreshTokenIn,
@@ -251,13 +257,15 @@ async def restore_member(
     path="/login",
     response_model=TokenOut,
     summary="로그인",
-    description="이메일과 비밀번호를 통해 로그인해요."
+    description="이메일과 비밀번호를 통해 로그인해요. refresh 토큰은 HttpOnly 쿠키로도 내려줘요."
 )
 async def login_member(
         service: MemberServiceDep,
         form_data: Annotated[OAuth2PasswordRequestForm, Depends()],
+        response: Response,
 ):
     tokens = await service.login(form_data.username, form_data.password)
+    set_refresh_token_cookie(response, tokens["refresh_token"])
 
     return TokenOut(**tokens)
 
@@ -265,14 +273,36 @@ async def login_member(
     path="/reissue",
     response_model=TokenOut,
     summary="refresh 토큰 재발급",
-    description="refresh 토큰으로 새로운 access 토큰과 refresh 토큰을 재발급해요."
+    description="refresh 토큰으로 새로운 access 토큰과 refresh 토큰을 재발급해요. "
+                "요청 본문의 refresh 토큰이 있으면 본문을, 없으면 HttpOnly 쿠키의 refresh 토큰을 사용해요."
 )
 async def reissue_refresh_token(
         service: MemberServiceDep,
-        data: RefreshTokenIn,
+        request: Request,
+        response: Response,
+        data: Annotated[RefreshTokenIn | None, Body()] = None,
 ):
-    tokens = await service.reissue(data.refresh_token)
+    # 기존 본문 기반 클라이언트가 보낸 토큰을 우선하고, 없을 때만 쿠키를 써요.
+    refresh_token = (
+        data.refresh_token if data is not None else None
+    ) or request.cookies.get(REFRESH_TOKEN_COOKIE)
+    if not refresh_token:
+        raise AppError.unauthorized("refresh 토큰이 없어요. 다시 로그인해 주세요.")
+
+    tokens = await service.reissue(refresh_token)
+    set_refresh_token_cookie(response, tokens["refresh_token"])
     return TokenOut(**tokens)
+
+@router.post(
+    path="/logout",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="로그아웃",
+    description="refresh 토큰 HttpOnly 쿠키를 지워요."
+)
+async def logout_member(
+        response: Response,
+):
+    clear_refresh_token_cookie(response)
 
 # 회원가입 이메일 인증 요청 (인증 코드 발송)
 @router.post(
