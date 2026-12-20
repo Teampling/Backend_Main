@@ -18,14 +18,15 @@ logger = logging.getLogger(__name__)
 
 class ConnectionManager:
     def __init__(self):
-        self.active_connections: dict[UUID, dict[WebSocket, tuple[UUID, UUID]]] = {}
+        self.active_connections: dict[UUID, dict[WebSocket, tuple[UUID, UUID, int]]] = {}
         self.sub_tasks: dict[UUID, asyncio.Task] = {}
 
-    async def connect(self, room_id: UUID, websocket: WebSocket, project_id: UUID, member_id: UUID):
+    async def connect(self, room_id: UUID, websocket: WebSocket, project_id: UUID, member_id: UUID,
+                      session_version: int):
         if room_id not in self.active_connections:
             self.active_connections[room_id] = {}
             self.sub_tasks[room_id] = asyncio.create_task(self._subscribe_room(room_id))
-        self.active_connections[room_id][websocket] = (project_id, member_id)
+        self.active_connections[room_id][websocket] = (project_id, member_id, session_version)
 
     def disconnect(self, room_id: UUID, websocket: WebSocket):
         connections = self.active_connections.get(room_id)
@@ -50,26 +51,29 @@ class ConnectionManager:
         except Exception:
             logger.exception("Redis subscription failed for chat room %s", room_id)
 
-    async def is_project_participant(self, project_id: UUID, member_id: UUID) -> bool:
+    async def is_project_participant(self, project_id: UUID, member_id: UUID, session_version: int) -> bool:
         async with AsyncSessionDocker() as session:
-            return await ChatRepository(session).is_project_participant(project_id, member_id)
+            return await ChatRepository(session).is_project_participant(
+                project_id, member_id, session_version=session_version,
+            )
 
-    async def can_deliver(self, room_id: UUID, project_id: UUID, member_id: UUID, *, deleted: bool = False) -> bool:
+    async def can_deliver(self, room_id: UUID, project_id: UUID, member_id: UUID, session_version: int,
+                          *, deleted: bool = False) -> bool:
         # Every worker checks committed membership using a short-lived session.
         async with AsyncSessionDocker() as session:
             return await ChatRepository(session).can_access_room(
-                room_id, member_id, project_id=project_id, deleted=deleted,
+                room_id, member_id, project_id=project_id, deleted=deleted, session_version=session_version,
             )
 
     async def _local_broadcast(self, room_id: UUID, message: dict):
         connections = self.active_connections.get(room_id, {})
         deleted = message.get("type") == "room_deleted"
-        for connection, (project_id, member_id) in list(connections.items()):
+        for connection, identity in list(connections.items()):
             try:
-                if await self.can_deliver(room_id, project_id, member_id, deleted=deleted):
+                if await self.can_deliver(room_id, *identity, deleted=deleted):
                     if connection in connections:
                         await connection.send_json(message)
-                elif not deleted and not await self.can_deliver(room_id, project_id, member_id, deleted=True):
+                elif not deleted and not await self.can_deliver(room_id, *identity, deleted=True):
                     self.disconnect(room_id, connection)
             except Exception:
                 logger.exception("Chat delivery failed for room %s", room_id)
@@ -86,7 +90,7 @@ class ConnectionManager:
         await redis_client.publish(f"project:{project_id}", json.dumps(message))
 
     async def subscribe_project_events(self, project_id: UUID, member_id: UUID, websocket: WebSocket,
-                                       room_ids: set[UUID]):
+                                       room_ids: set[UUID], session_version: int):
         try:
             async with redis_client.pubsub() as pubsub:
                 await pubsub.subscribe(f"project:{project_id}")
@@ -100,9 +104,10 @@ class ConnectionManager:
                     if str(member_id) not in data["member_ids"]:
                         continue
                     new_room_id = UUID(data["room"]["id"])
-                    if new_room_id in room_ids or not await self.can_deliver(new_room_id, project_id, member_id):
+                    if new_room_id in room_ids or not await self.can_deliver(
+                            new_room_id, project_id, member_id, session_version):
                         continue
-                    await self.connect(new_room_id, websocket, project_id, member_id)
+                    await self.connect(new_room_id, websocket, project_id, member_id, session_version)
                     room_ids.add(new_room_id)
                     await websocket.send_json({"type": "room_created", "data": data["room"]})
         except Exception:
@@ -210,9 +215,9 @@ class ChatService:
         await self.session.commit()
         return await self.repository.get_room_by_id(room_id)
 
-    async def send_message(self, room_id: UUID, sender_id: UUID, content: str) -> ChatMessage:
+    async def send_message(self, room_id: UUID, sender_id: UUID, content: str, *, session_version: int) -> ChatMessage:
         """메시지를 DB에 저장하고 반환해요."""
-        await self._require_room_for_write(room_id, sender_id)
+        await self._require_room_for_write(room_id, sender_id, session_version=session_version)
 
         message = ChatMessage(
             chat_room_id=room_id,
@@ -238,10 +243,12 @@ class ChatService:
             return context
         return await self.repository.get_messages(room_id, limit, offset, q=q)
 
-    async def list_rooms(self, project_id: UUID, member_id: UUID) -> list[ChatRoomOut]:
+    async def list_rooms(self, project_id: UUID, member_id: UUID, *,
+                         session_version: int | None = None) -> list[ChatRoomOut]:
         """참여 중인 채팅방 목록을 조회해요."""
         await self.repository.lock_project(project_id)
-        if not await self.repository.is_project_participant(project_id, member_id, lock=True):
+        if not await self.repository.is_project_participant(
+                project_id, member_id, lock=True, session_version=session_version):
             raise AppError.forbidden("프로젝트 참여자가 아니에요.")
         group_room = await self.get_or_create_group_room(project_id)
 
@@ -288,8 +295,9 @@ class ChatService:
         await self.repository.mark_as_read(room_id, member_id, message_id)
         await self.session.commit()
 
-    async def _require_room_for_write(self, room_id: UUID, member_id: UUID) -> ChatRoom:
-        room = await self.repository.lock_room_for_member(room_id, member_id)
+    async def _require_room_for_write(self, room_id: UUID, member_id: UUID, *,
+                                      session_version: int | None = None) -> ChatRoom:
+        room = await self.repository.lock_room_for_member(room_id, member_id, session_version=session_version)
         if room is None:
             raise AppError.forbidden("채팅방 멤버가 아니에요.")
         return room

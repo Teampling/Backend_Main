@@ -14,7 +14,7 @@ from app.shared.utils.email import generate_verification_code, send_verification
 from app.core.redis import redis_client
 from app.modules.member.models import Member
 from app.modules.member.repository import MemberRepository
-from app.modules.member.schemas import MemberCreateIn, MemberUpdateIn
+from app.modules.member.schemas import MemberCreateIn, MemberSettings, MemberUpdateIn
 from app.shared.enums import ProviderType, MemberRole
 
 logger = logging.getLogger(__name__)
@@ -277,6 +277,19 @@ class MemberService:
             await self.session.rollback()
             raise
 
+    async def save_settings(self, actor: Member, data: MemberSettings) -> MemberSettings:
+        try:
+            version = await self.repository.update_settings(
+                actor, version=data.version, hidden_categories=data.hidden_categories, unread_only=data.unread_only,
+            )
+            if version is None:
+                raise AppError(409, "MEMBER_SETTINGS_CHANGED", "설정이 변경됐어요. 다시 불러와 주세요.")
+            await self.session.commit()
+            return data.model_copy(update={"version": version})
+        except Exception:
+            await self.session.rollback()
+            raise
+
     # 멤버 삭제 서비스(soft_delete, hard_delete)
     #member를 삭제하는데 hard=True면 진짜 삭제, 아니면 soft delete
     async def delete(self, target_member_id: UUID, actor: Member, *, hard: bool = False) -> None:
@@ -284,11 +297,13 @@ class MemberService:
         if actor.role != MemberRole.ADMIN and actor.id != target_member_id:
             raise AppError.forbidden("본인 정보만 삭제할 수 있거나 관리자 권한이 필요해요.")
 
-        #삭제된 것이든 아니든 다 가져옴
-        #왜냐하면, hard delete 하려면 이미 삭제된 것도 찾아야 하기 때문에
-        member = await self.get(target_member_id, include_deleted=True)
-
+        actor_version = actor.session_version
         try:
+            member = await self.repository.lock_for_deletion(target_member_id)
+            if member is None:
+                raise AppError.not_found("회원")
+            if actor.id == target_member_id and member.session_version != actor_version:
+                raise AppError.unauthorized()
             if hard:
                 #삭제되지 않은 상태면 일단 한 번 막아보기
                 if not member.is_deleted:
@@ -354,9 +369,13 @@ class MemberService:
         if not verify_password(plain_password=password, hashed_password=member.hashed_password):
             raise AppError.bad_request("비밀번호가 틀렸어요.")
 
+        return self._tokens(member)
+
+    @staticmethod
+    def _tokens(member: Member) -> dict[str, str]:
         return {
-            "access_token": create_access_token(data=str(member.id)),
-            "refresh_token": create_refresh_token(data=str(member.id)),
+            "access_token": create_access_token(str(member.id), session_version=member.session_version),
+            "refresh_token": create_refresh_token(str(member.id), session_version=member.session_version),
         }
 
     #accessToken 재발급 함수
@@ -369,14 +388,11 @@ class MemberService:
             if member_id is None or token_type != "refresh":
                 raise AppError.unauthorized("유효하지 않은 refresh 토큰이에요.")
 
-            member = await self.get(UUID(member_id))
-            if not member or member.is_deleted:
+            member = await self.repository.get_by_id(UUID(member_id))
+            if not member or member.is_deleted or payload.get("session_version", 0) != member.session_version:
                 raise AppError.unauthorized("존재하지 않거나 삭제된 사용자예요.")
 
-            return {
-                "access_token": create_access_token(data=str(member.id)),
-                "refresh_token": create_refresh_token(data=str(member.id)),
-            }
+            return self._tokens(member)
         except AppError:
             raise
         except Exception:

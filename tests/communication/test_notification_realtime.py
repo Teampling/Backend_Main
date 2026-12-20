@@ -1,16 +1,17 @@
 import asyncio
 from contextlib import suppress
 from typing import cast
-from uuid import uuid4
+
 
 import pytest
 from fastapi import WebSocket
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from app.modules.notification import realtime
 
 
 @pytest.mark.asyncio
-async def test_sockets_catch_up_only_after_redis_subscription_confirmation(monkeypatch):
+async def test_sockets_catch_up_only_after_redis_subscription_confirmation(monkeypatch, team, engine):
     replies = asyncio.Queue()
 
     class PubSub:
@@ -37,14 +38,15 @@ async def test_sockets_catch_up_only_after_redis_subscription_confirmation(monke
         async def send_json(self, message):
             self.frames.put_nowait(message)
 
-    member_id = uuid4()
+    member_id, version = team.reader.id, team.reader.session_version
+    monkeypatch.setattr(realtime, 'AsyncSessionDocker', async_sessionmaker(engine))
     monkeypatch.setattr(realtime.redis_client, 'pubsub', lambda: PubSub())
     manager = realtime.NotificationConnectionManager()
     manager.retry_delay = 0
     first, second, late = Socket(), Socket(), Socket()
-    await manager.connect(member_id, cast(WebSocket, first))
+    await manager.connect(member_id, cast(WebSocket, first), version)
     task = manager.sub_tasks[member_id]
-    await manager.connect(member_id, cast(WebSocket, second))
+    await manager.connect(member_id, cast(WebSocket, second), version)
     try:
         await asyncio.sleep(0)
         assert first.frames.empty() and second.frames.empty()
@@ -52,7 +54,7 @@ async def test_sockets_catch_up_only_after_redis_subscription_confirmation(monke
         ready = {'type': 'notification_subscription_ready'}
         assert await asyncio.wait_for(first.frames.get(), 0.5) == ready
         assert await asyncio.wait_for(second.frames.get(), 0.5) == ready
-        await manager.connect(member_id, cast(WebSocket, late))
+        await manager.connect(member_id, cast(WebSocket, late), version)
         assert await asyncio.wait_for(late.frames.get(), 0.5) == ready
         replies.put_nowait({'type': 'message', 'data': '{"event_type":"project_member_removed"}'})
         for socket in (first, second, late):

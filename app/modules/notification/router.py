@@ -110,15 +110,19 @@ async def notification_websocket(
     access_token = await accept_authenticated_protocol(websocket, token)
 
     try:
-        member_id = (await get_current_member(member_service, access_token)).id
+        member = await get_current_member(member_service, access_token)
+        member_id, session_version = member.id, member.session_version
+        # Do not reserve a pool connection for the lifetime of the socket.
+        await member_service.session.rollback()
     except Exception:
         await websocket.close(code=1008)  # Policy Violation (인증 실패)
         return
 
-    await notification_manager.connect(member_id, websocket)
-
     try:
+        await notification_manager.connect(member_id, websocket, session_version)
         while True:
             await websocket.receive_text()
     except WebSocketDisconnect:
+        pass
+    finally:
         notification_manager.disconnect(member_id, websocket)
