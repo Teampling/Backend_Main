@@ -1,8 +1,10 @@
+from __future__ import annotations
+
 #DB 관련 기능
 from datetime import datetime, timezone
 from uuid import UUID
 
-from sqlalchemy import func
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlmodel import select
 
@@ -29,6 +31,12 @@ class MemberRepository:
         #scalar= session 기능임, 코드로 만든 쿼리를 DB로 보내 결과값을 받는다
         result = await self.session.execute(query)
         return result.scalar()
+
+    async def lock_for_deletion(self, member_id: UUID) -> Member | None:
+        # Authentication can have loaded this row before a concurrent restore.
+        query = (select(Member).where(Member.id == member_id)
+                 .with_for_update().execution_options(populate_existing=True))
+        return (await self.session.execute(query)).scalar_one_or_none()
 
     async def get_by_email(self, email: str, *, include_deleted: bool = False) -> Member | None:
         query = select(Member).where(Member.email == email)
@@ -120,7 +128,21 @@ class MemberRepository:
         await self.session.refresh(member) #데이터를 DB에 저장되어 있는대로 다시 가져옴
         return member
 
+    async def update_settings(self, actor: Member, *, version: int, hidden_categories: list[str],
+                              unread_only: bool) -> int | None:
+        # PostgreSQL rechecks the predicate after waiting for a concurrent writer.
+        stmt = (update(Member)
+                .where(Member.id == actor.id, Member.is_deleted == False,
+                       Member.session_version == actor.session_version, Member.settings_version == version)
+                .values(hidden_categories=hidden_categories, unread_only=unread_only,
+                        settings_version=Member.settings_version + 1)
+                .returning(Member.settings_version)
+                .execution_options(synchronize_session=False))
+        return (await self.session.execute(stmt)).scalar_one_or_none()
+
     async def soft_delete(self, member: Member) -> Member:
+        # Restoring a member must not restore the old login sessions.
+        member.session_version += 1
         member.is_deleted = True
         member.deleted_at = datetime.now(timezone.utc) #아직 DB에 반영 안 됨 (메모리 상태)
 

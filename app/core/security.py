@@ -22,7 +22,7 @@ def verify_password(plain_password: str, hashed_password: str) -> bool:
 
 #jwt access_token
 #expires_delta: timedelta = 시간 간격(기간)을 표현하는 타입(언제부터 언제까지 몇십분동안 유효하다..)
-def create_access_token(data: str, expires_delta: timedelta | None = None) -> str:
+def create_access_token(data: str, expires_delta: timedelta | None = None, *, session_version: int = 0) -> str:
     #if expires_delta is not None 에서 is not None 생략
     #특수하게 유효기간을 지정해야할 시
     if expires_delta:
@@ -35,6 +35,7 @@ def create_access_token(data: str, expires_delta: timedelta | None = None) -> st
     to_encode: dict[str, Any] = {
         "sub": data,
         "type": "access",
+        "session_version": session_version,
         "exp": expire,
     }
 
@@ -44,7 +45,7 @@ def create_access_token(data: str, expires_delta: timedelta | None = None) -> st
 
 
 # jwt refresh_token
-def create_refresh_token(data: str, expires_delta: timedelta | None = None) -> str:
+def create_refresh_token(data: str, expires_delta: timedelta | None = None, *, session_version: int = 0) -> str:
     if expires_delta:
         expire = datetime.now(timezone.utc) + expires_delta
     #refresh 토큰은 오래가야 하기 때문에 minutes가 아닌 days로 함.
@@ -55,6 +56,7 @@ def create_refresh_token(data: str, expires_delta: timedelta | None = None) -> s
     to_encode: dict[str, Any] = {
         "sub": data,
         "type": "refresh",
+        "session_version": session_version,
         "exp": expire,
     }
 

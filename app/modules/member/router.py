@@ -14,7 +14,7 @@ from app.modules.member.cookies import (
 )
 from app.modules.member.dependencies import CurrentMemberDep, MemberServiceDep, AdminMemberDep
 from app.modules.member.schemas import (
-    MemberCreateIn, MemberOut, MemberUpdateIn, TokenOut, RefreshTokenIn,
+    MemberCreateIn, MemberOut, MemberSettings, MemberUpdateIn, TokenOut, RefreshTokenIn,
     PasswordResetRequestIn, PasswordResetConfirmIn,
     SignupVerifyRequestIn, SignupVerifyConfirmIn, MemberRoleUpdateIn
 )
@@ -97,6 +97,28 @@ async def get_my_info(
         message="내 정보 조회 성공",
         data=MemberOut.model_validate(current_member)
     )
+
+@router.put("/me/settings", response_model=ApiResponse[MemberSettings], summary="내 알림 표시 설정 저장")
+async def save_my_settings(data: MemberSettings, current_member: CurrentMemberDep,
+                           service: MemberServiceDep, response: Response):
+    saved = await service.save_settings(current_member, data)
+    response.headers["Cache-Control"] = "private, no-store"
+    return ApiResponse.success(data=saved, code="MEMBER_SETTINGS_SAVED", message="알림 표시 설정 저장 성공")
+
+
+@router.get("/me/settings", response_model=ApiResponse[MemberSettings], summary="내 알림 표시 설정 조회")
+async def get_my_settings(current_member: CurrentMemberDep, response: Response):
+    response.headers["Cache-Control"] = "private, no-store"
+    return ApiResponse.success(
+        code="MEMBER_SETTINGS_FETCHED",
+        message="알림 표시 설정 조회 성공",
+        data=MemberSettings(
+            hidden_categories=current_member.hidden_categories,
+            unread_only=current_member.unread_only,
+            version=current_member.settings_version,
+        ),
+    )
+
 
 #path: 경로, response_model: Swagger에서 보여줄 응답 예시 형태
 #summary: Swagger에서 보여줄 간단한 API 설명
@@ -211,18 +233,20 @@ async def update_member_role(
     description="기존 회원을 삭제해요. hard가 true면 완전 삭제, false면 soft delete 처리해요.",
 )
 async def delete_member(
+        response: Response,
         service: MemberServiceDep,
         current_member: CurrentMemberDep,
         member_id: Annotated[UUID, Path(description="삭제할 회원의 ID")],
         hard: Annotated[bool, Query(description="true면 hard delete, false면 soft delete", example=False)] = False,
 ):
-    #실제 삭제는 여기서 일어남
-    #router는 요청 받기만 하고, Service가 진짜 일함
+    withdrawing = current_member.id == member_id
     await service.delete(
         target_member_id=member_id,
         actor=current_member,
         hard=hard
     )
+    if withdrawing:
+        clear_refresh_token_cookie(response)
     return ApiResponse.success(
         code="MEMBER_DELETED",
         message="member 삭제 성공",
@@ -233,10 +257,11 @@ async def delete_member(
     path="/{member_id}/restore",
     response_model=ApiResponse[MemberOut],
     summary="회원 복구",
-    description="soft delete 된 회원을 복구해요."
+    description="관리자가 soft delete 된 회원을 복구해요."
 )
 async def restore_member(
         service: MemberServiceDep,
+        admin: AdminMemberDep,
         member_id: Annotated[UUID, Path(description="복구할 member ID")],
 ):
     #밑 코드에서 일어나는 일

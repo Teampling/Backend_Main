@@ -1,11 +1,30 @@
 #dto
 from datetime import date
+from typing import Literal
 from uuid import UUID
 
-from pydantic import HttpUrl, ConfigDict, EmailStr
+from pydantic import BaseModel, HttpUrl, ConfigDict, EmailStr, Field as SchemaField, field_validator
 from sqlmodel import SQLModel, Field
 
 from app.shared.enums import MemberRole
+
+
+NotificationCategory = Literal["notice", "work", "review", "coordination", "submission", "project", "other"]
+
+
+class MemberSettings(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    hidden_categories: list[NotificationCategory] = SchemaField(max_length=7)
+    unread_only: bool
+    version: int = SchemaField(ge=0, le=2**53 - 1)
+
+    @field_validator("hidden_categories")
+    @classmethod
+    def distinct_categories(cls, values: list[NotificationCategory]) -> list[NotificationCategory]:
+        if len(set(values)) != len(values):
+            raise ValueError("같은 알림 종류를 여러 번 지정할 수 없어요.")
+        return values
 
 
 #In: 서버 API로 들어오는 데이터(요청)

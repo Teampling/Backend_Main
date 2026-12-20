@@ -3,8 +3,9 @@ from sqlalchemy.orm import selectinload
 from uuid import UUID
 from datetime import datetime, timezone
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlmodel import select, func, update
+from sqlmodel import col, select, func, update
 from app.modules.chat.models import ChatRoom, ChatRoomMember, ChatMessage
+from app.modules.member.models import Member
 from app.modules.project.models import Project, ProjectMember
 from app.shared.enums import ChatRoomType
 
@@ -99,8 +100,17 @@ class ChatRepository:
     def _project_membership(self, member_id: UUID):
         return select(ProjectMember.project_id).where(ProjectMember.member_id == member_id)
 
-    async def is_project_participant(self, project_id: UUID, member_id: UUID, *, lock: bool = False) -> bool:
+    @staticmethod
+    def _active_session(member_id: UUID, session_version: int):
+        return and_(col(Member.id) == member_id, col(Member.is_deleted).is_(False),
+                    col(Member.session_version) == session_version)
+
+    async def is_project_participant(self, project_id: UUID, member_id: UUID, *, lock: bool = False,
+                                     session_version: int | None = None) -> bool:
         project = select(Project.leader_id).where(Project.id == project_id, Project.is_deleted.is_(False))
+        if session_version is not None:
+            # FOR SHARE also holds the authenticated member row through the write.
+            project = project.join(Member, self._active_session(member_id, session_version))
         if lock:
             project = project.with_for_update(read=True)
         leader_id = await self.session.scalar(project)
@@ -116,6 +126,7 @@ class ChatRepository:
     async def can_access_room(
             self, room_id: UUID, member_id: UUID, *,
             project_id: UUID | None = None, deleted: bool = False,
+            session_version: int | None = None,
     ) -> bool:
         # Room memberships survive project removal and soft deletion.
         stmt = (select(ChatRoom.id).join(ChatRoomMember).join(Project, Project.id == ChatRoom.project_id)
@@ -124,11 +135,15 @@ class ChatRepository:
                        or_(Project.leader_id == member_id, Project.id.in_(self._project_membership(member_id)))))
         if project_id is not None:
             stmt = stmt.where(ChatRoom.project_id == project_id)
+        if session_version is not None:
+            stmt = stmt.join(Member, self._active_session(member_id, session_version))
         return await self.session.scalar(stmt) is not None
 
-    async def lock_room_for_member(self, room_id: UUID, member_id: UUID) -> ChatRoom | None:
+    async def lock_room_for_member(self, room_id: UUID, member_id: UUID, *,
+                                   session_version: int | None = None) -> ChatRoom | None:
         project_id = await self.session.scalar(select(ChatRoom.project_id).where(ChatRoom.id == room_id))
-        if project_id is None or not await self.is_project_participant(project_id, member_id, lock=True):
+        if project_id is None or not await self.is_project_participant(
+                project_id, member_id, lock=True, session_version=session_version):
             return None
         # Hold the authorization rows until the mutation commits.
         stmt = (select(ChatRoom).join(ChatRoomMember)

@@ -1,7 +1,8 @@
 from typing import TYPE_CHECKING
 from uuid import UUID, uuid4
 
-from sqlalchemy import Enum, Column
+from sqlalchemy import BigInteger, Column, Enum, false
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlmodel import Field, Relationship
 
 from app.shared.models.base import BaseModel
@@ -33,6 +34,15 @@ class Member(BaseModel, table=True):
         nullable=False,
         description="회원 고유키"
     )
+
+    session_version: int = Field(default=0, nullable=False, sa_column_kwargs={"server_default": "0"})
+
+    # Notification list visibility only; independent of delivery and read status.
+    hidden_categories: list[str] = Field(
+        default_factory=list, sa_column=Column(JSONB, nullable=False, server_default="[]"),
+    )
+    unread_only: bool = Field(default=False, nullable=False, sa_column_kwargs={"server_default": false()})
+    settings_version: int = Field(default=0, sa_column=Column(BigInteger, nullable=False, server_default="0"))
 
     role: MemberRole = Field(
         default=MemberRole.USER,

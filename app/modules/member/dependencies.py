@@ -49,6 +49,10 @@ async def get_current_member(
         if member.is_deleted:
             raise AppError.unauthorized("삭제된 사용자예요.")
 
+        # Pre-migration tokens have no version and belong to the initial session epoch.
+        if payload.get("session_version", 0) != member.session_version:
+            raise AppError.unauthorized()
+
         return member
 
     except AppError:
@@ -65,11 +69,7 @@ async def get_optional_current_member(
     if token is None:
         return None
     try:
-        payload = decode_token(token)
-        member_id = payload.get("sub")
-        if not member_id:
-            return None
-        return await service.get(UUID(member_id))
+        return await get_current_member(service, token)
     except Exception:
         return None
 

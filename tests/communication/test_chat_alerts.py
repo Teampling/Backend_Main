@@ -114,21 +114,23 @@ async def test_room_actions_require_current_project_membership(team, session):
     ])
     await session.commit()
     service = ChatService(session, ChatRepository(session))
-    message = await service.send_message(room.id, team.leader.id, "For current members")
+    message = await service.send_message(room.id, team.leader.id, "For current members",
+                                         session_version=team.leader.session_version)
     room_id, reader_id, message_id, leader_id = room.id, team.reader.id, message.id, team.leader.id
     await session.execute(delete(ProjectMember).where(
         ProjectMember.project_id == team.project.id, ProjectMember.member_id == reader_id,
     ))
     await session.commit()
 
-    for action, args in (
-        (service.get_history, (room_id, reader_id)),
-        (service.mark_as_read, (room_id, reader_id, message_id)),
-        (service.delete_room, (room_id, reader_id)),
-        (service.send_message, (room_id, reader_id, "Should be rejected")),
+    version = team.reader.session_version
+    for action in (
+        lambda: service.get_history(room_id, reader_id),
+        lambda: service.mark_as_read(room_id, reader_id, message_id),
+        lambda: service.delete_room(room_id, reader_id),
+        lambda: service.send_message(room_id, reader_id, "Should be rejected", session_version=version),
     ):
         with pytest.raises(AppError) as denied:
-            await action(*args)
+            await action()
         assert denied.value.status_code == 403
         await session.rollback()
 
@@ -156,8 +158,8 @@ async def test_room_delivery_checks_membership_on_each_worker(team, session, eng
     event = {"type": "message", "data": {"room_id": str(room.id), "content": "For current members"}}
     try:
         for worker, (reader, leader) in zip(workers, sockets):
-            await worker.connect(room.id, reader, team.project.id, team.reader.id)
-            await worker.connect(room.id, leader, team.project.id, team.leader.id)
+            await worker.connect(room.id, reader, team.project.id, team.reader.id, team.reader.session_version)
+            await worker.connect(room.id, leader, team.project.id, team.leader.id, team.leader.session_version)
             await worker._local_broadcast(room.id, event)
             reader.send_json.assert_awaited_once_with(event)
             reader.reset_mock()
@@ -215,7 +217,8 @@ async def test_project_room_events_check_membership_before_subscribing(team, ses
     worker, socket = ConnectionManager(), AsyncMock()
     subscribed_rooms = set()
 
-    await worker.subscribe_project_events(team.project.id, team.reader.id, socket, subscribed_rooms)
+    await worker.subscribe_project_events(team.project.id, team.reader.id, socket, subscribed_rooms,
+                                          team.reader.session_version)
 
     assert subscribed_rooms == set()
     assert worker.active_connections == {}
