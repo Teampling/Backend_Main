@@ -10,6 +10,7 @@ from app.core.exceptions import AppError
 from app.modules.skill.models import Skill
 from app.modules.skill.repository import SkillRepository
 from app.modules.skill.schemas import SkillCreateIn, SkillUpdateIn
+from app.shared.pagination import page_window
 from app.shared.storage.oci_object_storage import OCIObjectStorageClient
 
 logger = logging.getLogger(__name__)
@@ -38,14 +39,7 @@ class SkillService:
         size: int = 50,
         include_deleted: bool = False,
     ) -> dict[str, Any]:
-        if page < 1:
-            page = 1
-        if size < 1:
-            size = 1
-        if size > 100:
-            size = 100
-
-        offset = (page - 1) * size
+        page, size, offset = page_window(page, size)
 
         items = await self.repo.list(
             keyword=keyword,

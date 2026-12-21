@@ -15,10 +15,18 @@ from app.modules.member.models import Member
 from app.modules.member.repository import MemberRepository
 from app.modules.member.schemas import MemberCreateIn, MemberSettings, MemberUpdateIn
 from app.shared.enums import ProviderType, MemberRole
+from app.shared.pagination import page_window
 
 logger = logging.getLogger(__name__)
 
-#pwd_context = CryptContext(schemes=["bcrypt"], deprecated="auto") #비밀번호 해쉬화
+
+async def _send_verification(email: str, *, purpose: str, message: str) -> None:
+    code = generate_verification_code()
+    try:
+        await send_verification_email(email=email, code=code, purpose=purpose, custom_message=message)
+    except EmailDeliveryError:
+        raise AppError(502, "EMAIL_SEND_FAILED", "인증 메일을 보내지 못했어요. 잠시 후 다시 시도해 주세요.")
+
 
 class MemberService:
     def __init__(
@@ -31,11 +39,9 @@ class MemberService:
         self.repository = repository
         self.storage = storage
 
-    #get_by_id의 서비스
     async def get(self, member_id: UUID, *, include_deleted: bool = False) -> Member:
         member = await self.repository.get_by_id(member_id, include_deleted=include_deleted)
         if not member:
-            #f"aaa{ddd}": 문자열 aaa 뒤에 변수 ddd의 값을 추가할 수 있는 기능
             raise AppError.not_found("회원")
         return member
 
@@ -45,61 +51,26 @@ class MemberService:
             raise AppError.not_found("회원")
         return member
 
-    #list, count 서비스 부분
-
-    #연결: Service(page, size) -> offset 계산 ->
-    #-> Repository(offset, limit) -> DB에서 조회
-    #사용자 요청을 받아서 repository에 맞게 변환
     async def list(
-            self,
-            *,
-            keyword: str | None = None,
-            page: int = 1, #기본값
-            size: int = 50, #기본값
-            include_deleted: bool = False,
+        self,
+        *,
+        keyword: str | None = None,
+        page: int = 1,
+        size: int = 50,
+        include_deleted: bool = False,
     ) -> dict[str, Any]:
-        #문자열로 된 이름(key)을 쓰고 그 안에는 아무 데이터(value)를 넣을 수 있는 자료구조(딕셔너리)
-        #dict[str, Any] = key는 str, value는 Any인 dict
-
-        #페이지는 1부터 시작해야 하니까 0, -1 들어오면 1로 바꿔줌
-        if page < 1:
-            page = 1
-        #한 번에 가져오는 데이터 수 제한
-        #너무 적으면 1개로, 너무 많으면 100개로 제한
-        if size < 1:
-            size = 1
-        if size > 100:
-            size = 100
-
-        #page는 1부터 시작!! offset은 0부터 시작!!
-        #ex) page= 1, size= 50
-        #offset = (1-1)*50 = 0
-        #즉, 0번부터 가져옴, 1~50번째 데이터
-        offset = (page - 1) * size
-
-        #repository.list 호출 => repository가 하는 일: 실제 DB에서 데이터 가져오기
-        #items: 실제 데이터 목록, repository의 list()에서 가져온 결과
-        #현재 페이지에 해당하는 데이터들
-        #즉, 사용자에게 보여줄 데이터
+        page, size, offset = page_window(page, size)
         items = await self.repository.list(
             keyword=keyword,
             offset=offset,
             limit=size,
             include_deleted=include_deleted,
         )
-        #total: 전체 데이터 개수, repository의 count()에서 가져온 값
-        #즉, 조건에 맞는 전체 데이터 수
         total = await self.repository.count(
             keyword=keyword,
             include_deleted=include_deleted,
         )
-        #이 4개가 세트! 위에 설명 참고!
-        return {
-            "items": items,
-            "page": page,
-            "size": size,
-            "total": total
-        }
+        return {"items": items, "page": page, "size": size, "total": total}
 
     # [1단계] 회원가입용 인증 코드 발송
     async def request_signup_verification(self, email: str) -> None:
@@ -108,16 +79,7 @@ class MemberService:
         if existing:
             raise AppError.bad_request("이미 가입된 이메일이에요. 로그인해 주세요.")
 
-        code = generate_verification_code()
-        try:
-            await send_verification_email(
-                email=email,
-                code=code,
-                purpose="signup",
-                custom_message="팀플링 회원가입을 위한 인증 코드예요."
-            )
-        except EmailDeliveryError:
-            raise AppError(502, "EMAIL_SEND_FAILED", "인증 메일을 보내지 못했어요. 잠시 후 다시 시도해 주세요.")
+        await _send_verification(email, purpose="signup", message="팀플링 회원가입을 위한 인증 코드예요.")
 
     # [2단계] 인증 코드 검증 및 '인증 완료' 증표 남기기
     async def confirm_signup_verification(self, email: str, code: str) -> None:
@@ -407,16 +369,7 @@ class MemberService:
         if not member:
             return
 
-        code = generate_verification_code()
-        try:
-            await send_verification_email(
-                email=email,
-                code=code,
-                purpose="reset_password",
-                custom_message="비밀번호 재설정 인증 코드예요."
-            )
-        except EmailDeliveryError:
-            raise AppError(502, "EMAIL_SEND_FAILED", "인증 메일을 보내지 못했어요. 잠시 후 다시 시도해 주세요.")
+        await _send_verification(email, purpose="reset_password", message="비밀번호 재설정 인증 코드예요.")
 
     # [2단계] 코드 검증 및 실제 비밀번호 변경
     async def confirm_password_reset(self, email: str, code: str, new_password: str) -> None:
