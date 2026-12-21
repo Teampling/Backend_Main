@@ -149,11 +149,12 @@ class ProjectRepository:
     async def get_members_with_info(self, project_id: UUID) -> "list[tuple[Member, datetime]]":
         """
         프로젝트 멤버 정보와 합류일을 함께 조회해요.
+        탈퇴한 회원(is_deleted=True)은 활성 팀원으로 보이지 않게 제외해요.
         """
         stmt = (
             select(Member, ProjectMember.joined_at)
             .join(ProjectMember, Member.id == ProjectMember.member_id)
-            .where(ProjectMember.project_id == project_id)
+            .where(ProjectMember.project_id == project_id, Member.is_deleted == False)
             .order_by(ProjectMember.joined_at.asc())
         )
         result = await self.session.execute(stmt)
@@ -161,17 +162,26 @@ class ProjectRepository:
 
     async def get_member_ids(self, project_id: UUID, include_leader: bool = False) -> "list[UUID]":
         """
-        프로젝트 멤버의 ID 목록을 조회해요.
+        프로젝트의 활성 멤버 ID 목록을 조회해요.
+        탈퇴한 회원은 제외하고, 탈퇴한 팀장도 포함하지 않아요.
         """
         project = await self.get_by_id(project_id)
         if not project:
             return []
 
-        stmt = select(ProjectMember.member_id).where(ProjectMember.project_id == project_id)
+        stmt = (
+            select(ProjectMember.member_id)
+            .join(Member, Member.id == ProjectMember.member_id)
+            .where(ProjectMember.project_id == project_id, Member.is_deleted == False)
+        )
         result = await self.session.execute(stmt)
         member_ids = [row[0] for row in result.fetchall()]
         if include_leader:
-            member_ids.append(project.leader_id)
+            leader_active = await self.session.scalar(select(Member.id).where(
+                Member.id == project.leader_id, Member.is_deleted == False,
+            ))
+            if leader_active and project.leader_id not in member_ids:
+                member_ids.append(project.leader_id)
         return member_ids
 
     async def delete_member(self, project_id: UUID, member_id: UUID) -> None:
@@ -225,8 +235,15 @@ class ProjectRepository:
         ))
 
     async def get_member_count(self, project_id: UUID) -> int:
-
-        stmt = select(func.count()).select_from(ProjectMember).where(ProjectMember.project_id == project_id)
+        """
+        프로젝트에 남은 활성 팀원 수를 세요. 탈퇴한 회원은 프로젝트 삭제를 막지 않아요.
+        """
+        stmt = (
+            select(func.count())
+            .select_from(ProjectMember)
+            .join(Member, Member.id == ProjectMember.member_id)
+            .where(ProjectMember.project_id == project_id, Member.is_deleted == False)
+        )
         return int(await self.session.scalar(stmt) or 0)
 
     async def is_member(self, project_id: UUID, member_id: UUID) -> bool:

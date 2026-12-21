@@ -21,11 +21,13 @@ from app.modules.notification.repository import NotificationRepository
 from app.modules.notification.router import router as notification_router
 from app.modules.notice.models import Notice  # noqa: F401 - SQLModel relationships
 from app.modules.project.models import ProjectInvitation, ProjectMember
+from app.modules.project.repository import ProjectRepository
 from app.modules.project.router import router
 from app.modules.resource.models import Resource  # noqa: F401
 from app.modules.favorite.models import Favorite  # noqa: F401
 from app.modules.work.models import Work
 from app.shared.enums import InvitationStatus, NotificationEventType, NotificationTargetType, WorkState
+from app.shared.utils.email import EmailDeliveryError
 
 pytestmark = pytest.mark.asyncio
 
@@ -395,6 +397,42 @@ async def test_only_solo_leader_can_delete_and_restore_does_not_reactivate_invit
     team.actor = team.peer
     response = await client.post("/project/invite/preview", json={"token": invite_record.token})
     assert response.status_code == 404
+
+
+async def test_invite_mail_failure_rolls_back_and_allows_retry(team, session):
+    team.mail.side_effect = EmailDeliveryError("이메일 발송에 실패했어요.")
+    failed = await team.client.post(team.path + "/invite", json={"member_id": str(team.peer.id)})
+    assert failed.status_code == 502
+    assert failed.json()["code"] == "INVITATION_EMAIL_FAILED"
+    assert "초대 메일을 보내지 못했어요" in failed.json()["message"]
+    assert (await session.scalars(
+        select(ProjectInvitation).where(ProjectInvitation.project_id == team.id)
+    )).all() == []
+
+    team.mail.side_effect = None
+    retried = await team.client.post(team.path + "/invite", json={"member_id": str(team.peer.id)})
+    assert retried.status_code == 200, retried.text
+    assert (await session.scalars(
+        select(ProjectInvitation).where(ProjectInvitation.project_id == team.id)
+    )).one()
+
+
+async def test_withdrawn_member_is_hidden_from_team_and_does_not_block_project_deletion(team, session):
+    session.add(ProjectMember(project_id=team.id, member_id=team.peer.id))
+    await session.commit()
+    listing = (await team.client.get(team.path + "/members")).json()["data"]
+    assert {item["member"]["id"] for item in listing} == {str(team.leader.id), str(team.peer.id)}
+
+    team.peer.is_deleted = True
+    team.peer.deleted_at = datetime.now(timezone.utc)
+    await session.commit()
+
+    listing = (await team.client.get(team.path + "/members")).json()["data"]
+    assert [item["member"]["id"] for item in listing] == [str(team.leader.id)]
+    repository = ProjectRepository(session)
+    assert await repository.get_member_ids(team.id, include_leader=True) == [team.leader.id]
+    assert await repository.get_member_count(team.id) == 0
+    assert (await team.client.delete(team.path)).status_code == 200
 
 
 async def test_next_due_is_earliest_open_work_for_members_only(team, session):

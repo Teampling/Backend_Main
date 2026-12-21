@@ -14,7 +14,7 @@ from app.modules.project.repository import ProjectRepository
 from app.modules.project.schemas import InvitationPreview, InvitationRecord, ProjectCreateIn, ProjectOut, ProjectUpdateIn
 from app.modules.notification.events import NotificationEvents
 from app.shared.enums import InvitationStatus
-from app.shared.utils.email import send_email
+from app.shared.utils.email import EmailDeliveryError, send_email
 
 
 RESEND_INTERVAL = timedelta(minutes=1)
@@ -309,8 +309,13 @@ class ProjectService:
             self.session, invitation_id=invitation.id, project_id=project_id,
             sent_at=invitation.sent_at, project_name=project.name, recipient_ids=[member_id],
         )
+        try:
+            await send_email(subject, recipient, body)
+        except EmailDeliveryError:
+            # 초대 레코드·알림은 커밋하지 않고 되돌려, 메일을 못 받은 초대가 남지 않게 해요.
+            await self.session.rollback()
+            raise AppError(502, "INVITATION_EMAIL_FAILED", "초대 메일을 보내지 못했어요. 잠시 후 다시 시도해 주세요.")
         await self.session.commit()
-        await send_email(subject, recipient, body)
         await self.session.refresh(invitation)
         return invitation
 

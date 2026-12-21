@@ -8,12 +8,16 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from app.modules.member.dependencies import get_current_member
+from app.modules.favorite.models import Favorite  # noqa: F401 - SQLModel relationships
+from app.modules.notice.models import Notice  # noqa: F401 - SQLModel relationships
 from app.modules.notification.dependencies import get_notification_service
 from app.modules.notification.router import router as notification_router
 from app.modules.project.dependencies import get_project_service
 from app.modules.project.models import ProjectInvitation
 from app.modules.project.router import router as project_router
 from app.modules.project.service import ProjectService
+from app.modules.resource.models import Resource  # noqa: F401 - SQLModel relationships
+from app.modules.work.models import Work  # noqa: F401 - SQLModel relationships
 from app.shared.enums import InvitationStatus
 from app.shared.utils import email
 
@@ -90,8 +94,38 @@ async def test_email_logs_omit_message_and_smtp_failure_details(monkeypatch, cap
     send = AsyncMock(side_effect=RuntimeError(f"{subject} {recipient} {body}"))
     monkeypatch.setattr(email.aiosmtplib, "send", send)
 
-    await email.send_email(subject, recipient, body)
+    with pytest.raises(email.EmailDeliveryError) as failure:
+        await email.send_email(subject, recipient, body)
 
     assert send.await_count == int(configured)
+    assert all(value not in str(failure.value) for value in (subject, recipient, body))
     assert caplog.records
     assert all(value not in caplog.text for value in (subject, recipient, body))
+
+
+@pytest.mark.asyncio
+async def test_invite_mail_failure_rolls_back_and_reports_502(monkeypatch):
+    from app.core.exceptions import AppError
+
+    project_id, member_id, leader_id = uuid4(), uuid4(), uuid4()
+    project = SimpleNamespace(id=project_id, leader_id=leader_id, name="Studio")
+    invitee = SimpleNamespace(email="invitee@example.test")
+    session, repository, members = AsyncMock(), AsyncMock(), AsyncMock()
+    service = ProjectService(session, repository, members)
+    service.get = AsyncMock(return_value=project)
+    service.is_member = AsyncMock(return_value=False)
+    repository.invitation_history.return_value = []
+    members.get_by_id = AsyncMock(return_value=invitee)
+    monkeypatch.setattr("app.modules.project.service.NotificationEvents.project_invited", Mock())
+    monkeypatch.setattr(
+        "app.modules.project.service.send_email",
+        AsyncMock(side_effect=email.EmailDeliveryError("이메일 발송에 실패했어요.")),
+    )
+
+    with pytest.raises(AppError) as failure:
+        await service.invite_member(project_id, member_id)
+
+    assert failure.value.status_code == 502
+    assert failure.value.detail["code"] == "INVITATION_EMAIL_FAILED"
+    session.commit.assert_not_awaited()
+    session.rollback.assert_awaited_once()

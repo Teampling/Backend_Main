@@ -10,7 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.exceptions import AppError
 from app.core.security import password_hash, verify_password, create_access_token, create_refresh_token, decode_token
 from app.shared.storage.oci_object_storage import OCIObjectStorageClient
-from app.shared.utils.email import generate_verification_code, send_verification_email, verify_code
+from app.shared.utils.email import EmailDeliveryError, generate_verification_code, send_verification_email, verify_code
 from app.core.redis import redis_client
 from app.modules.member.models import Member
 from app.modules.member.repository import MemberRepository
@@ -110,12 +110,15 @@ class MemberService:
             raise AppError.bad_request("이미 가입된 이메일이에요. 로그인해 주세요.")
 
         code = generate_verification_code()
-        await send_verification_email(
-            email=email,
-            code=code,
-            purpose="signup",
-            custom_message="팀플링 회원가입을 위한 인증 코드예요."
-        )
+        try:
+            await send_verification_email(
+                email=email,
+                code=code,
+                purpose="signup",
+                custom_message="팀플링 회원가입을 위한 인증 코드예요."
+            )
+        except EmailDeliveryError:
+            raise AppError(502, "EMAIL_SEND_FAILED", "인증 메일을 보내지 못했어요. 잠시 후 다시 시도해 주세요.")
 
     # [2단계] 인증 코드 검증 및 '인증 완료' 증표 남기기
     async def confirm_signup_verification(self, email: str, code: str) -> None:
@@ -406,12 +409,15 @@ class MemberService:
             return
 
         code = generate_verification_code()
-        await send_verification_email(
-            email=email,
-            code=code,
-            purpose="reset_password",
-            custom_message="비밀번호 재설정 인증 코드예요."
-        )
+        try:
+            await send_verification_email(
+                email=email,
+                code=code,
+                purpose="reset_password",
+                custom_message="비밀번호 재설정 인증 코드예요."
+            )
+        except EmailDeliveryError:
+            raise AppError(502, "EMAIL_SEND_FAILED", "인증 메일을 보내지 못했어요. 잠시 후 다시 시도해 주세요.")
 
     # [2단계] 코드 검증 및 실제 비밀번호 변경
     async def confirm_password_reset(self, email: str, code: str, new_password: str) -> None:
