@@ -1,5 +1,4 @@
 import logging
-from base64 import decode
 from typing import Any
 from uuid import UUID
 

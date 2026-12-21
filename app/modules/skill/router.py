@@ -2,7 +2,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Query, Path, status, Depends, UploadFile
-from fastapi.params import Form, File
+from fastapi.params import File
 
 from app.core.database import DbSessionDep
 from app.modules.skill.schemas import SkillOut, SkillCreateIn, SkillUpdateIn

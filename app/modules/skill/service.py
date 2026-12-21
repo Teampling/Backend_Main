@@ -83,7 +83,7 @@ class SkillService:
             await self.session.commit()
             await self.session.refresh(saved)
             return saved
-        except IntegrityError as e:
+        except IntegrityError:
             if icon_object_name:
                 try:
                     await self.storage.delete_object(icon_object_name)
@@ -138,7 +138,7 @@ class SkillService:
 
             return updated
 
-        except IntegrityError as e:
+        except IntegrityError:
             if icon_object_name:
                 try:
                     await self.storage.delete_object(icon_object_name)
