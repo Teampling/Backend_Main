@@ -403,8 +403,9 @@ async def test_invite_mail_failure_rolls_back_and_allows_retry(team, session):
     team.mail.side_effect = EmailDeliveryError("이메일 발송에 실패했어요.")
     failed = await team.client.post(team.path + "/invite", json={"member_id": str(team.peer.id)})
     assert failed.status_code == 502
-    assert failed.json()["code"] == "INVITATION_EMAIL_FAILED"
-    assert "초대 메일을 보내지 못했어요" in failed.json()["message"]
+    detail = failed.json()["detail"]
+    assert detail["code"] == "INVITATION_EMAIL_FAILED"
+    assert "초대 메일을 보내지 못했어요" in detail["message"]
     assert (await session.scalars(
         select(ProjectInvitation).where(ProjectInvitation.project_id == team.id)
     )).all() == []
