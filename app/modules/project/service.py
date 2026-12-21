@@ -14,6 +14,7 @@ from app.modules.project.repository import ProjectRepository
 from app.modules.project.schemas import InvitationPreview, InvitationRecord, ProjectCreateIn, ProjectOut, ProjectUpdateIn
 from app.modules.notification.events import NotificationEvents
 from app.shared.enums import InvitationStatus
+from app.shared.pagination import page_window
 from app.shared.utils.email import EmailDeliveryError, send_email
 
 
@@ -110,14 +111,7 @@ class ProjectService:
         size: int = 20,
         include_deleted: bool = False,
     ) -> dict[str, Any]:
-        if page < 1:
-            page = 1
-        if size < 1:
-            size = 1
-        if size > 100:
-            size = 100
-
-        offset = (page - 1) * size
+        page, size, offset = page_window(page, size)
 
         items = await self.repository.list(
             member_id=member_id,

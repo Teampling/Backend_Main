@@ -99,6 +99,9 @@ async def test_signup_verification_request_maps_mail_failure_to_502(monkeypatch)
     assert failure.value.detail["code"] == "EMAIL_SEND_FAILED"
     assert "인증 메일을 보내지 못했어요" in failure.value.detail["message"]
     send.assert_awaited_once()
+    assert send.await_args is not None
+    assert send.await_args.kwargs["purpose"] == "signup"
+    assert send.await_args.kwargs["custom_message"] == "팀플링 회원가입을 위한 인증 코드예요."
 
 
 @pytest.mark.asyncio
@@ -114,6 +117,9 @@ async def test_password_reset_request_maps_mail_failure_to_502(monkeypatch):
     assert failure.value.status_code == 502
     assert failure.value.detail["code"] == "EMAIL_SEND_FAILED"
     send.assert_awaited_once()
+    assert send.await_args is not None
+    assert send.await_args.kwargs["purpose"] == "reset_password"
+    assert send.await_args.kwargs["custom_message"] == "비밀번호 재설정 인증 코드예요."
 
 
 @pytest.mark.asyncio
